@@ -1,7 +1,7 @@
 // Maps evaluated UiNodes onto the catalog components. Each component reads
 // its props defensively (see values.ts), so a malformed node degrades to an
 // Error line instead of breaking the message.
-import { Component, useContext, type ComponentType, type ReactNode } from "react";
+import { Component, lazy, Suspense, useContext, type ComponentType, type ReactNode } from "react";
 import type { ComponentName } from "../core/catalog";
 import { sourceCaption } from "../core/source";
 import type { UiNode } from "../core/types";
@@ -37,8 +37,6 @@ import { Provenance } from "./components/Provenance";
 import { PullRequest } from "./components/pullRequest";
 import { Entity, Hotspots, Sources } from "./components/references";
 import { SourceLine } from "./components/source";
-import { Scene } from "./components/Scene";
-import { Shader } from "./components/Shader";
 import { StackTrace } from "./components/StackTrace";
 import { Table } from "./components/Table";
 import { Tests } from "./components/Tests";
@@ -51,6 +49,15 @@ import { Gallery, ImageSearch } from "./components/webMedia";
 import { Flashcards, Quiz, Timer } from "./components/widgets";
 import { InTableContext, NodeKeyContext } from "./runtime";
 import { text, type Props } from "./values";
+
+const LazyScene = lazy(() => import("./components/Scene").then(({ Scene }) => ({ default: Scene })));
+const LazyShader = lazy(() => import("./components/Shader").then(({ Shader }) => ({ default: Shader })));
+function Scene(props: { props: Props }) {
+  return <Suspense fallback={<div>Loading scene…</div>}><LazyScene {...props} /></Suspense>;
+}
+function Shader(props: { props: Props }) {
+  return <Suspense fallback={<div>Loading shader…</div>}><LazyShader {...props} /></Suspense>;
+}
 
 /** Components that need their node key (NodeKeyContext): a lone Button, and those that ask the user something. */
 const KEYED: Partial<Record<ComponentName, true>> = {

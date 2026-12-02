@@ -1,8 +1,6 @@
 // Renderer for BB's experimental_codeFenceRenderer slot (get-bb/bb#5387).
 import type { ExperimentalCodeFenceRendererProps } from "@get-bb/plugin-sdk/app";
-import { Fence, useThreadActions, type FenceLanguage } from "./Fence";
-
-export const FENCE_LANGUAGES: readonly FenceLanguage[] = ["ui", "app"];
+import { Fence, useThreadActions } from "./Fence";
 
 export function SlotFence({ code, language, status, index, message, Original }: ExperimentalCodeFenceRendererProps) {
   const actions = useThreadActions();

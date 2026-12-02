@@ -9,10 +9,26 @@
 // bundled), so this file must be loaded by BB, not imported directly.
 import "./app.css";
 import { definePluginApp } from "@get-bb/plugin-sdk/app";
-import { FenceOverlay } from "./ui/FenceOverlay";
-import { FENCE_LANGUAGES, SlotFence } from "./ui/SlotFence";
-import { GalleryPanel } from "./ui/GalleryPanel";
-import { UiDirective } from "./ui/UiDirective";
+import { lazy, Suspense, type ComponentProps } from "react";
+
+const FENCE_LANGUAGES = ["ui", "app"] as const;
+const LazySlotFence = lazy(() => import("./ui/SlotFence").then(({ SlotFence }) => ({ default: SlotFence })));
+const LazyFenceOverlay = lazy(() => import("./ui/FenceOverlay").then(({ FenceOverlay }) => ({ default: FenceOverlay })));
+const LazyUiDirective = lazy(() => import("./ui/UiDirective").then(({ UiDirective }) => ({ default: UiDirective })));
+const LazyGalleryPanel = lazy(() => import("./ui/GalleryPanel").then(({ GalleryPanel }) => ({ default: GalleryPanel })));
+
+function SlotFence(props: ComponentProps<typeof LazySlotFence>) {
+  return <Suspense fallback={<props.Original />}><LazySlotFence {...props} /></Suspense>;
+}
+function FenceOverlay(props: ComponentProps<typeof LazyFenceOverlay>) {
+  return <Suspense fallback={null}><LazyFenceOverlay {...props} /></Suspense>;
+}
+function UiDirective(props: ComponentProps<typeof LazyUiDirective>) {
+  return <Suspense fallback={<span>Loading UI…</span>}><LazyUiDirective {...props} /></Suspense>;
+}
+function GalleryPanel(props: ComponentProps<typeof LazyGalleryPanel>) {
+  return <Suspense fallback={<span>Loading gallery…</span>}><LazyGalleryPanel {...props} /></Suspense>;
+}
 
 export default definePluginApp((app) => {
   // Declared by the SDK, but BB before the slot (0.45) has no such method at runtime.
