@@ -8,7 +8,7 @@ The internals behind [the README](../README.md): how agents learn the language, 
    `instructions.ts`. Threads spawned by another agent get none, and neither
    do threads run by plugins other than side chat (for example workflows),
    except the subthreads `bb genui ask` opens to try a prompt.
-   - `UI_REFERENCE` rides on the optional `check_ui` tool's instructions;
+   - `UI_REFERENCE` rides on the `render_ui` tool's instructions;
      BB places tool sections first. It has the syntax, the full signatures
      of the components replies use most (`CORE_COMPONENTS`: counted over a
      month of real replies, plus the inputs a question or calculator needs),
@@ -41,8 +41,8 @@ The internals behind [the README](../README.md): how agents learn the language, 
      the icon names); `["app"]` the app contract.
    Until 0.3.2 there were four sections (the two reference halves, a
    code-work section through `contributeInstructions`, and the rules),
-   16,060 characters with BB's headers; the two now take about 7,800. The
-   split was kept after a comparison on 32 scenarios rebuilt from real
+   16,060 characters with BB's headers; the two now take under 8,000. The
+   split was kept after a comparison (on 0.3.2, before `render_ui`) on 32 scenarios rebuilt from real
    threads (27 that call for a block, 5 short questions that don't), run
    through `claude -p` with the old and new sections and the real tools,
    four times each on Sonnet 5.5 and Opus 5.5. On Sonnet the new text did
@@ -62,8 +62,10 @@ The internals behind [the README](../README.md): how agents learn the language, 
    instructions again, with every other plugin's, each time it starts a new
    agent process for the thread, and earlier copies stay in the context
    until it is compacted.
-2. The agent writes the UI inline in its reply, so a UI costs no extra model
-   call:
+2. The agent passes the UI to `render_ui`, which checks it, stores it under
+   `ui:<id>` and returns a `::ui{id="…"}` line for the reply
+   (`ui/UiDirective.tsx` draws it through the same `Fence`). ```ui and ```app
+   fences written straight into a reply still render the same way:
    - ```ui blocks use the spec language, whose components are listed in
      `core/catalog.ts`.
    - ```app blocks hold a self-contained HTML document, for things the
@@ -71,7 +73,9 @@ The internals behind [the README](../README.md): how agents learn the language, 
      rely on; `ui_examples(["app"])` returns the whole contract (`APP_GUIDE`
      in `examples.ts`) and the example pages in `gallery/app/`, which
      `core/appLint.test.ts` keeps lint-clean.
-   - `check_ui` is optional: it compiles a block with its files loaded and
+   - `render_ui` refuses a block with errors; `check_ui` runs the same
+     checks without publishing and is registered but not offered to
+     sessions. The check compiles a block with its files loaded and
      returns the errors (wrong Snippet ranges, unreadable files) and the
      text version of what the user will see. It also tries the block's
      inputs the way a reader would (`core/probe.ts`, at most 24 per

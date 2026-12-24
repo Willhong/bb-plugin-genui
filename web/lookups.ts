@@ -8,7 +8,8 @@
 // here throws to the caller.
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import type Database from "better-sqlite3";
-import { CACHE_MIGRATIONS, WebCache, type CacheEntry } from "./cache";
+import { createPluginDbOpener } from "../db";
+import { WebCache, type CacheEntry } from "./cache";
 import { findWikiPhoto, foundImageSchema, pickImage, searchUrl, wikiPhotoSchema, type FoundImage, type WikiPhoto } from "./commons";
 import { geocodeUrl, locatedSchema, pickLocation, type Located } from "./geocode";
 import { declaresImage, sniffImage } from "./image";
@@ -16,7 +17,10 @@ import { parseJson, safeGet, type Fetched, type GetOptions } from "./net";
 import { setTimeout as sleep } from "node:timers/promises";
 
 export const MAX_REMOTE_IMAGE_BYTES = 5 * 1024 * 1024;
-const CACHE_BYTES = 128 * 1024 * 1024;
+const CACHE_BYTES = 48 * 1024 * 1024;
+const CACHE_TOUCH_INTERVAL_MS = 10 * 60_000;
+const MAX_META_CACHE = 256;
+const META_CACHE_TTL_MS = 5 * 60_000;
 const DAY_MS = 86_400_000;
 /** OSM's tile policy: honour caching headers, or keep tiles at least 7 days. We keep 7 and revalidate. */
 const TILE_TTL_MS = 7 * DAY_MS;
@@ -80,6 +84,8 @@ function normalize(text: string): string {
 export interface WebLookups {
   /** An https image as a data URL, through the address-checked proxy. */
   image(url: string): Promise<WebImage>;
+  /** Validates an https image through the same proxy and cache, without base64-encoding the body. */
+  checkImage(url: string): Promise<{ readonly ok: true } | WebFailure>;
   /** The best freely licensed photo for a description. */
   search(query: string): Promise<WebSearch>;
   /** The credited lead photo of an English Wikipedia article, when it has one we can credit. */
@@ -92,17 +98,27 @@ export interface WebLookups {
   isOn(): boolean;
 }
 
-export function createWebLookups(bb: BbPluginApi): WebLookups {
+export function createWebLookups(bb: BbPluginApi, openDb: () => Database.Database = createPluginDbOpener(bb)): WebLookups {
   const settings = bb.settings.define(WEB_SETTINGS);
-  let migrated: Database.Database | null = null;
-  const cache = new WebCache(() => {
-    const db = bb.storage.database();
-    if (db !== migrated) {
-      bb.storage.migrate(db, [...CACHE_MIGRATIONS]);
-      migrated = db;
+  const cache = new WebCache(openDb, CACHE_BYTES, Date.now, CACHE_TOUCH_INTERVAL_MS);
+
+  const metaCache = new Map<string, { expiresAt: number; value: unknown }>();
+  function readMetaCache<T>(key: string): { hit: true; value: T } | { hit: false } {
+    const entry = metaCache.get(key);
+    if (entry === undefined) return { hit: false };
+    if (entry.expiresAt <= Date.now()) {
+      metaCache.delete(key);
+      return { hit: false };
     }
-    return db;
-  }, CACHE_BYTES);
+    metaCache.delete(key);
+    metaCache.set(key, entry);
+    return { hit: true, value: entry.value as T };
+  }
+  function writeMetaCache(key: string, value: unknown): void {
+    metaCache.delete(key);
+    metaCache.set(key, { expiresAt: Date.now() + META_CACHE_TTL_MS, value });
+    if (metaCache.size > MAX_META_CACHE) metaCache.delete(metaCache.keys().next().value as string);
+  }
 
   const inFlight = new Map<string, Promise<unknown>>();
   /** One fetch per key at a time; concurrent callers share it. */
@@ -132,14 +148,22 @@ export function createWebLookups(bb: BbPluginApi): WebLookups {
     }
   }
 
-  const enabled = async () => (await settings.get()).webLookups;
   let on: boolean = WEB_SETTINGS.webLookups.default;
-  void settings.get().then((current) => {
-    on = current.webLookups;
+  let settingsReady = false;
+  const initialSettings = settings.get().then((current) => {
+    if (!settingsReady) {
+      on = current.webLookups;
+      settingsReady = true;
+    }
   });
   settings.onChange((next) => {
     on = next.webLookups;
+    settingsReady = true;
   });
+  const enabled = async () => {
+    if (!settingsReady) await initialSettings;
+    return on;
+  };
   const images = limiter(4);
   const tiles = limiter(2);
   const api = limiter(2);
@@ -148,11 +172,11 @@ export function createWebLookups(bb: BbPluginApi): WebLookups {
   const imageRequest: GetOptions = {
     accept: "image/avif,image/webp,image/png,image/jpeg,image/gif,image/svg+xml;q=0.8",
     maxBytes: MAX_REMOTE_IMAGE_BYTES,
-    timeoutMs: 20_000,
+    timeoutMs: 10_000,
   };
-  const jsonRequest: GetOptions = { accept: "application/json", maxBytes: 2 * 1024 * 1024, timeoutMs: 15_000 };
+  const jsonRequest: GetOptions = { accept: "application/json", maxBytes: 2 * 1024 * 1024, timeoutMs: 8_000, compress: true };
 
-  async function image(input: string): Promise<WebImage> {
+  async function fetchImageEntry(input: string): Promise<{ readonly ok: true; readonly mime: string; readonly body: Buffer } | WebFailure> {
     if (!(await enabled())) return OFF;
     let url: string;
     try {
@@ -161,22 +185,32 @@ export function createWebLookups(bb: BbPluginApi): WebLookups {
       return { ok: false, error: "not a valid URL" };
     }
     const key = `img:${url}`;
-    return once(key, async (): Promise<WebImage> => {
+    return once(key, async (): Promise<{ readonly ok: true; readonly mime: string; readonly body: Buffer } | WebFailure> => {
       const hit = cached(key);
       const hitMime = hit === null ? null : metaOf(hit).mime;
-      if (hit !== null && !hit.expired && typeof hitMime === "string") return { ok: true, dataUrl: dataUrl(hitMime, hit.body) };
+      if (hit !== null && !hit.expired && typeof hitMime === "string") return { ok: true, mime: hitMime, body: hit.body };
       const fetched = await images(() => safeGet(url, imageRequest));
       if (!fetched.ok) {
         // A stale copy beats an error when the origin is down.
-        return hit !== null && typeof hitMime === "string" ? { ok: true, dataUrl: dataUrl(hitMime, hit.body) } : fetched;
+        return hit !== null && typeof hitMime === "string" ? { ok: true, mime: hitMime, body: hit.body } : fetched;
       }
       const mime = sniffImage(fetched.body);
       if (mime === null || !declaresImage(fetched.headers["content-type"])) {
         return { ok: false, error: "the link is not a png, jpeg, gif, webp, avif or svg image" };
       }
       store(() => cache.put(key, fetched.body, JSON.stringify({ mime }), IMAGE_TTL_MS));
-      return { ok: true, dataUrl: dataUrl(mime, fetched.body) };
+      return { ok: true, mime, body: fetched.body };
     });
+  }
+
+  async function image(input: string): Promise<WebImage> {
+    const entry = await fetchImageEntry(input);
+    return entry.ok ? { ok: true, dataUrl: dataUrl(entry.mime, entry.body) } : entry;
+  }
+
+  async function checkImage(input: string): Promise<{ readonly ok: true } | WebFailure> {
+    const entry = await fetchImageEntry(input);
+    return entry.ok ? { ok: true } : entry;
   }
 
   async function search(query: string): Promise<WebSearch> {
@@ -185,17 +219,25 @@ export function createWebLookups(bb: BbPluginApi): WebLookups {
     if (normalized === "") return { ok: false, error: "the search is empty" };
     const key = `search:${normalized}`;
     const notFound: WebFailure = { ok: false, error: `no photo found for “${query.trim()}”` };
+    const mem = readMetaCache<WebSearch>(key);
+    if (mem.hit) return mem.value;
     return once(key, async (): Promise<WebSearch> => {
       const hit = cached(key);
       // A cached miss is stored as `image: null`; anything unreadable counts as no entry.
       const parsed = hit === null ? null : foundImageSchema.nullable().safeParse(metaOf(hit).image);
       const remembered = parsed?.success ? parsed.data : null;
-      if (hit !== null && !hit.expired && parsed?.success) return remembered === null ? notFound : { ok: true, image: remembered };
+      if (hit !== null && !hit.expired && parsed?.success) {
+        const result: WebSearch = remembered === null ? notFound : { ok: true, image: remembered };
+        writeMetaCache(key, result);
+        return result;
+      }
       const fetched: Fetched = await api(() => safeGet(searchUrl(normalized), jsonRequest));
       if (!fetched.ok) return remembered !== null ? { ok: true, image: remembered } : fetched;
       const found: FoundImage | null = pickImage(parseJson(fetched.body));
       store(() => cache.put(key, Buffer.alloc(0), JSON.stringify({ image: found }), found === null ? MISS_TTL_MS : FOUND_TTL_MS));
-      return found === null ? notFound : { ok: true, image: found };
+      const result: WebSearch = found === null ? notFound : { ok: true, image: found };
+      writeMetaCache(key, result);
+      return result;
     });
   }
 
@@ -206,15 +248,23 @@ export function createWebLookups(bb: BbPluginApi): WebLookups {
     if (wanted === "") return { ok: false, error: "the place names no Wikipedia article" };
     const key = `wiki:${wanted}`;
     const notFound: WebFailure = { ok: false, error: `no photo to credit in the Wikipedia article “${wanted}”` };
+    const mem = readMetaCache<WebPhoto>(key);
+    if (mem.hit) return mem.value;
     return once(key, async (): Promise<WebPhoto> => {
       const hit = cached(key);
       const parsed = hit === null ? null : wikiPhotoSchema.nullable().safeParse(metaOf(hit).photo);
       const remembered = parsed?.success ? parsed.data : null;
-      if (hit !== null && !hit.expired && parsed?.success) return remembered === null ? notFound : { ok: true, photo: remembered };
+      if (hit !== null && !hit.expired && parsed?.success) {
+        const result: WebPhoto = remembered === null ? notFound : { ok: true, photo: remembered };
+        writeMetaCache(key, result);
+        return result;
+      }
       const found = await findWikiPhoto(wanted, (url) => api(() => safeGet(url, jsonRequest)));
       if (!found.ok) return remembered !== null ? { ok: true, photo: remembered } : found;
       store(() => cache.put(key, Buffer.alloc(0), JSON.stringify({ photo: found.photo }), found.photo === null ? MISS_TTL_MS : FOUND_TTL_MS));
-      return found.photo === null ? notFound : { ok: true, photo: found.photo };
+      const result: WebPhoto = found.photo === null ? notFound : { ok: true, photo: found.photo };
+      writeMetaCache(key, result);
+      return result;
     });
   }
 
@@ -225,11 +275,17 @@ export function createWebLookups(bb: BbPluginApi): WebLookups {
     const bias = near === null ? "" : `${near.lat.toFixed(1)},${near.lng.toFixed(1)}`;
     const key = `geo:${normalized}|${bias}`;
     const notFound: WebFailure = { ok: false, error: `couldn't find “${name.trim()}” on the map` };
+    const mem = readMetaCache<WebPlace>(key);
+    if (mem.hit) return mem.value;
     return once(key, async (): Promise<WebPlace> => {
       const hit = cached(key);
       const parsed = hit === null ? null : locatedSchema.nullable().safeParse(metaOf(hit).place);
       const remembered = parsed?.success ? parsed.data : null;
-      if (hit !== null && !hit.expired && parsed?.success) return remembered === null ? notFound : { ok: true, ...remembered };
+      if (hit !== null && !hit.expired && parsed?.success) {
+        const result: WebPlace = remembered === null ? notFound : { ok: true, ...remembered };
+        writeMetaCache(key, result);
+        return result;
+      }
       const now = Date.now();
       const slot = Math.max(now, nextGeocodeAt);
       nextGeocodeAt = slot + GEOCODE_SPACING_MS;
@@ -238,7 +294,9 @@ export function createWebLookups(bb: BbPluginApi): WebLookups {
       if (!fetched.ok) return remembered !== null ? { ok: true, ...remembered } : fetched;
       const found = pickLocation(parseJson(fetched.body));
       store(() => cache.put(key, Buffer.alloc(0), JSON.stringify({ place: found }), found === null ? MISS_TTL_MS : FOUND_TTL_MS));
-      return found === null ? notFound : { ok: true, ...found };
+      const result: WebPlace = found === null ? notFound : { ok: true, ...found };
+      writeMetaCache(key, result);
+      return result;
     });
   }
 
@@ -261,7 +319,7 @@ export function createWebLookups(bb: BbPluginApi): WebLookups {
         safeGet(`https://tile.openstreetmap.org/${z}/${x}/${y}.png`, {
           accept: "image/png",
           maxBytes: 1024 * 1024,
-          timeoutMs: 15_000,
+          timeoutMs: 8_000,
           headers: validators,
         }),
       );
@@ -278,5 +336,5 @@ export function createWebLookups(bb: BbPluginApi): WebLookups {
     });
   }
 
-  return { image, search, photo, geocode, tile, isOn: () => on };
+  return { image, checkImage, search, photo, geocode, tile, isOn: () => on };
 }

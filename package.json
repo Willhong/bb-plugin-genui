@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-genui",
-  "version": "0.3.2",
+  "version": "0.4.0",
   "description": "BB plugin: agents answer with charts, diagrams, maps, plans and forms rendered inline in the chat.",
   "keywords": [
     "bb-plugin",
@@ -38,7 +38,6 @@
     "app": "./app.tsx"
   },
   "dependencies": {
-    "@radix-ui/react-checkbox": "^1.3.7",
     "@radix-ui/react-slot": "^1.3.0",
     "@shaderfrog/glsl-parser": "^7.0.1",
     "three": "^0.186.1",

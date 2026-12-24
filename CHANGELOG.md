@@ -7,8 +7,27 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ## [Unreleased]
 
 ### Changed
-- **Half the instructions per session.** Sessions whose replies you read get two instruction sections instead of four: about 7,800 characters instead of 16,060, about 3,350 tokens fewer per session. Every session still gets the syntax, the signatures of the components replies use most, when to use which component, how questions work and the worked examples; the other components are named, and their signatures, notes and save commands come from `ui_examples`. `ui_examples(["all"])` lists every signature. The code-work guidance is now part of the main section.
-- Kept after a comparison on 32 scenarios rebuilt from real threads, four runs each on Sonnet 5.5 and Opus 5.5 with the old and new text: Sonnet decided better when to write a block and wrote more blocks that pass `check_ui`'s checks; Opus stayed within a run or two of before. An agent writing a component the session only names for the first time may call `ui_examples` once more.
+- **Half the instructions per session.** Sessions whose replies you read get two instruction sections instead of four: under 8,000 characters instead of 16,060. The text now teaches 0.4.0's `render_ui` flow in place of 0.4.0's longer sections. Every session still gets the syntax, the signatures of the components replies use most, when to use which component, how questions work and the worked examples; the other components are named, and their signatures, notes and save commands come from `ui_examples`. `ui_examples(["all"])` lists every signature. The code-work guidance is now part of the main section.
+- The split was kept after a comparison on 32 scenarios (made on 0.3.2, before `render_ui`) rebuilt from real threads, four runs each on Sonnet 5.5 and Opus 5.5 with the old and new text: Sonnet decided better when to write a block and wrote more blocks that pass `check_ui`'s checks; Opus stayed within a run or two of before. An agent writing a component the session only names for the first time may call `ui_examples` once more.
+
+## [0.4.0] - 2026-12-23
+
+### Added
+- **Single-shot `render_ui` tool:** Validates and publishes inline UI specs and sandboxed HTML apps in one step so broken cards and dead images never reach chat. Checks compile errors, `Load`/`Snippet` files, local and remote `https://` images, GPU/shader checks, and interactive state probes; returns exact diagnostics in-turn on failure, or a `::ui{id="…"}` directive on success so agents never retype specs. Existing ```` ```ui ```` and ```` ```app ```` code fences remain fully supported and render through the same `<Fence>` component.
+- **Component usage analytics (`Gen-UI Gallery → Usage` & `bb genui stats`):** Scans all active and archived BB threads with the real AST parser (incrementally cached in `data.db` by thread `updated_at`) to rank every catalog component by calls, blocks, threads, and share, plus UI/app/directive/broken block totals. Includes a clickable Top 10 bar chart, All/Used/Unused and group filters, and a manual rescan control in the Gallery.
+- **`bb genui ask --reasoning <level>`:** Lets prompt experiments target a specific model reasoning effort directly from the CLI.
+
+### Changed
+- **Forgiving input-state defaults:** Undeclared `$state` variables bound directly to input components (e.g., `Radio($authMode, ...)`, `Checklist($items, ...)`, `Slider($n, 5, 50)`) now auto-initialize to sensible defaults (`""`, `false`, `[]`, or `min`/`0`) instead of failing compilation, while preserving typo diagnostics when a similar state is already declared and erroring on undeclared reads.
+- **Remote `https://` and `OptionCards` image preflight:** `render_ui` and `check_ui` now verify remote `https://` image URLs via the plugin's SSRF-safe proxy and SQLite cache (without base64 overhead in preflight), reject plain `http://` image URLs, and inspect `OptionCards` option images alongside `Image`, `Gallery`, `Compare`, `Hotspots`, and `Entity`.
+- **Unified `::ui` directive renderer & markdown fallback:** `UiDirective` now delegates to `<Fence>` so `::ui{id="…"}` supports both `"ui"` specs and `"app"` HTML pages with full answer-sheet, file-open, and supersession support, and `renderReplyMarkdown` / `bb genui render` expands `::ui{id="…"}` directives into plain markdown.
+- **Tighter agent instructions:** Trimmed redundant prose while centering on the single-shot `render_ui` flow and nudging specialized components (`Decision`, `Status`, `Roadmap`, `Board`, `Estimate`, `OptionCards`, `SegmentedBar`, `Gauge`, `Sparkline`) over plain `Table` or `Radio` when they fit.
+
+## [0.3.3] - 2026-12-22
+
+### Changed
+- **Compressed SQLite snapshot storage:** Moved `Changes()` and `Commits()` snapshots out of BB's shared `plugin_kv` table into zlib-compressed `project_snapshots` rows inside `genui`'s own `data.db` (8 MB / 200-row LRU cap, 30-day TTL, ~3.8× smaller on real diffs). Existing `snapshot:*` rows in `plugin_kv` migrate automatically on load and are removed from `plugin_kv` after verification.
+- **Lower server latency and WAL churn:** Eliminated synchronous SQLite `UPDATE` writes on every web-cache hit (10-minute touch throttling + cached prepared statements + running byte totals), switched HTTP response decompression to async, tightened external lookup timeouts (`10s` images, `8s` JSON/tiles), coalesced concurrent `changes`/`commits` requests, capped `diffPatch` fan-out (`200 → 50`) with exact byte accounting, validated local images in `check_ui` without base64-encoding multi-MB data URLs, skipped redundant RPC refetches on scroll remounts for stored snapshots, and removed the unused `@radix-ui/react-checkbox` dependency.
 
 ## [0.3.2] - 2026-11-07
 
@@ -132,6 +151,8 @@ Not released separately on GitHub; included in 0.2.2.
 
 First release: agents answer with ```ui blocks (86 components in 10 groups, from cards, tables and charts to maps, boards, roadmaps and quizzes), interactive without extra model calls, reading files instead of retyped numbers, and sandboxed ```app blocks for anything else.
 
+[0.4.0]: https://github.com/ComicBit/bb-plugin-genui/compare/v0.3.3...v0.4.0
+[0.3.3]: https://github.com/ComicBit/bb-plugin-genui/compare/v0.3.2...v0.3.3
 [0.3.2]: https://github.com/ComicBit/bb-plugin-genui/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/ComicBit/bb-plugin-genui/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/ComicBit/bb-plugin-genui/compare/v0.2.6...v0.3.0

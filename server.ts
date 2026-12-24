@@ -1,14 +1,14 @@
-// bb-plugin-genui backend. Agents write ```ui and ```app blocks straight into
-// their replies, so a UI costs no extra model call. The backend:
+// bb-plugin-genui backend. Agents publish UI with render_ui and put its ::ui
+// line in the reply; ```ui and ```app fences in a reply render too. The backend:
 // - decides which sessions are told about the blocks, in two sections: the
-//   language reference (the instructions of the optional check_ui tool, which
-//   lets an agent verify a block first) and the rules with worked examples
+//   language reference (the instructions of the render_ui tool, which checks
+//   and stores a block) and the rules with worked examples
 //   (configure instructions); ui_examples hands out the rest on request,
 // - loads the files specs reference with Load(path) and Snippet(path), and
 //   the images Image(path) shows,
 // - renders replies as plain markdown for clients that don't run the UI
 //   (`bb genui render`, the `render_markdown` RPC),
-// - serves UIs stored by the retired show_ui pilot tool,
+// - serves UIs stored by render_ui (and by the retired show_ui pilot tool),
 // - does the plugin's only web lookups (web/lookups.ts), behind the
 //   `webLookups` setting: photo search, geocoding, map tiles, https images,
 // - reads the reply's own thread's state from BB (project/source.ts) for
@@ -16,9 +16,11 @@
 //   Commits first showed per reply block; and its project's environments
 //   (project/environments.ts) for Environments,
 // - declares the `animations` setting, which only the page reads.
+import { randomBytes } from "node:crypto";
 import { cliCommand, defineCli, defineRpcContract, PluginCliError, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import {
+  checkThreadImage,
   listGallery,
   loadGalleryAsset,
   loadGalleryAudio,
@@ -31,6 +33,7 @@ import {
   readGallerySpec,
   sketchFontDataUrl,
 } from "./data-source";
+import { createPluginDbOpener } from "./db";
 import { checkApp, MAX_APP_CHARS } from "./core/appLint";
 import { checkSpec, renderReplyMarkdown } from "./fallback";
 import type { Value } from "./core/types";
@@ -52,11 +55,22 @@ import { AGENT_INSTRUCTIONS, AGENT_INSTRUCTIONS_WEB_OFF, UI_REFERENCE } from "./
 import { foundImageSchema, wikiPhotoSchema } from "./web/commons";
 import { locatedSchema } from "./web/geocode";
 import { createWebLookups, MAX_TILE_ZOOM } from "./web/lookups";
+import { createSqliteSnapshots, migrateKvSnapshots } from "./project/snapshots";
 import { createProjectSource, projectReader } from "./project/source";
 import { createEnvironmentsSource } from "./project/environments";
+import { createUsageStatsSource } from "./project/usage-stats";
 import type { EnvironmentDetailResult } from "./core/environments";
+import type { UsageStatsReport } from "./core/usage";
 
 const UI_ID = /^[a-z0-9]{10}$/;
+const UI_ID_ALPHABET = "0123456789abcdefghijklmnopqrstuvwxyz";
+
+function newUiId(): string {
+  const bytes = randomBytes(10);
+  let id = "";
+  for (let index = 0; index < 10; index++) id += UI_ID_ALPHABET[bytes[index]! % UI_ID_ALPHABET.length];
+  return id;
+}
 
 /** Declared here so BB lists it; the page reads it (ui/components/motion.ts). */
 export const MOTION_SETTINGS = {
@@ -69,7 +83,7 @@ export const MOTION_SETTINGS = {
   },
 } as const;
 
-const storedUiSchema = z.object({ source: z.string() });
+const storedUiSchema = z.object({ source: z.string(), language: z.enum(["ui", "app"]).optional() });
 
 // parseDataFile builds the value from JSON/CSV text and rejects anything
 // posing as an interpreter value, so it is plain data on the wire.
@@ -97,7 +111,7 @@ const webImage = z.discriminatedUnion("ok", [z.object({ ok: z.literal(true), dat
 export const rpcContract = defineRpcContract({
   get_ui: {
     input: z.object({ id: z.string().regex(UI_ID) }),
-    output: z.object({ source: z.string() }),
+    output: z.object({ source: z.string(), language: z.enum(["ui", "app"]) }),
   },
   load_data: {
     // `raw` (Snippet) returns the file's text unparsed.
@@ -216,10 +230,17 @@ export const rpcContract = defineRpcContract({
     input: z.object({ threadId: projectThread, environmentId: z.string().min(1).max(64) }),
     output: z.custom<EnvironmentDetailResult>(),
   },
+  usage_stats: {
+    input: z.object({ force: z.boolean().optional() }),
+    output: z.custom<UsageStatsReport>(),
+  },
 });
 
 export default async function plugin(bb: BbPluginApi) {
-  const web = createWebLookups(bb);
+  const openDb = createPluginDbOpener(bb);
+  const web = createWebLookups(bb, openDb);
+  const sqliteSnapshots = createSqliteSnapshots(openDb);
+  void migrateKvSnapshots(bb.storage.kv, sqliteSnapshots, bb.log);
   bb.settings.define(MOTION_SETTINGS);
   /** Image searches and Wikipedia photos (Map places) for markdown renderings: the photo found, or null (none, or lookups off). */
   const findImage = {
@@ -232,14 +253,65 @@ export default async function plugin(bb: BbPluginApi) {
       return found.ok ? found.photo : null;
     },
   };
-  const project = createProjectSource(bb);
+  const project = createProjectSource(bb, sqliteSnapshots);
   const environments = createEnvironmentsSource(bb.sdk);
+
+  const checkAnyImage = (threadId: string, src: string) =>
+    /^https:\/\//i.test(src) ? web.checkImage(src) : checkThreadImage(bb, threadId, src);
+
+  const validateUiBlock = async (spec: string, language: "ui" | "app" | undefined, threadId: string) => {
+    const resolved: "ui" | "app" = language ?? (spec.trimStart().startsWith("<") ? "app" : "ui");
+    const result =
+      resolved === "app"
+        ? checkApp(spec)
+        : await checkSpec(
+            spec,
+            (request) => loadThreadFile(bb, threadId, request.path, request),
+            findImage,
+            projectReader(project, environments, threadId),
+            (src) => checkAnyImage(threadId, src),
+          );
+    return { language: resolved, ...result };
+  };
+
+  const resolveStoredUi = async (id: string): Promise<{ readonly source: string; readonly language: "ui" | "app" } | null> => {
+    const parsed = storedUiSchema.safeParse(await bb.storage.kv.get(`ui:${id}`));
+    return parsed.success ? { source: parsed.data.source, language: parsed.data.language ?? "ui" } : null;
+  };
+  const usageStats = createUsageStatsSource(bb, openDb, resolveStoredUi);
+
+  bb.agents.registerTool({
+    name: "render_ui",
+    description:
+      'Validates and publishes an inline UI block or sandboxed HTML app in one step so broken cards and dead images never reach the user. Checks compile errors, Load/Snippet files, local and remote https images (Image, Gallery, Compare, Hotspots, Entity, OptionCards), and interactive state changes. On success, returns a ::ui{id="..."} line to include verbatim in your reply. On error, returns the exact diagnostics to fix before replying.',
+    instructions: UI_REFERENCE,
+    parameters: z.object({
+      // A ```ui spec has its own, smaller cap, which compile reports.
+      spec: z.string().min(1).max(MAX_APP_CHARS).describe("The UI spec or HTML app source, without ``` fence lines"),
+      language: z.enum(["ui", "app"]).optional().describe('Default "app" when the content starts with "<", else "ui"'),
+    }),
+    presentation: { label: { pending: "Rendering UI", completed: "Rendered UI" }, suppress: true },
+    async execute({ spec, language }, ctx) {
+      const checked = await validateUiBlock(spec, language, ctx.threadId);
+      if (!checked.ok) return { content: [{ type: "text", text: checked.report }], isError: true };
+      const id = newUiId();
+      await bb.storage.kv.set(`ui:${id}`, { source: spec, language: checked.language });
+      return {
+        content: [
+          {
+            type: "text",
+            text: `::ui{id="${id}"}\n\nPut the directive line above verbatim on its own line in your reply where this UI belongs. Do not paste the spec again.`,
+          },
+        ],
+        isError: false,
+      };
+    },
+  });
 
   bb.agents.registerTool({
     name: "check_ui",
     description:
-      "Checks a ```ui block before you put it in your reply: compile errors, files Load or Snippet can't read, inaccessible local images (Image, Gallery, Compare, Hotspots and Entity), wrong line ranges, errors its inputs cause once used (each slider end, toggle, option, emptied list), and the text version of what the user will see. Local images must be in this thread's workspace, $BB_THREAD_STORAGE or /tmp; copy external tool screenshots there first. Optional; use it for blocks with files, images or inputs. With language \"app\" it checks a ```app page instead: script syntax, network use, dialogs, genui calls outside a handler.",
-    instructions: UI_REFERENCE,
+      "Dry-run validator for a ```ui block or ```app page (prefer render_ui to validate and publish in one step). Checks compile errors, Load/Snippet files, local and remote https images, and interactive state changes.",
     parameters: z.object({
       // A ```ui spec has its own, smaller cap, which compile reports.
       spec: z.string().min(1).max(MAX_APP_CHARS).describe("The block's content, without the ``` fence lines"),
@@ -247,16 +319,7 @@ export default async function plugin(bb: BbPluginApi) {
     }),
     presentation: { label: { pending: "Checking UI", completed: "Checked UI" }, suppress: true },
     async execute({ spec, language }, ctx) {
-      const { ok, report } =
-        (language ?? (spec.trimStart().startsWith("<") ? "app" : "ui")) === "app"
-          ? checkApp(spec)
-          : await checkSpec(
-              spec,
-              (request) => loadThreadFile(bb, ctx.threadId, request.path, request),
-              findImage,
-              projectReader(project, environments, ctx.threadId),
-              (src) => loadThreadImage(bb, ctx.threadId, src),
-            );
+      const { ok, report } = await validateUiBlock(spec, language, ctx.threadId);
       return { content: [{ type: "text", text: report }], isError: !ok };
     },
   });
@@ -286,14 +349,14 @@ export default async function plugin(bb: BbPluginApi) {
         (context.origin.pluginId === null || context.origin.pluginId === "side-chat"));
     if (!forPerson) return { tools: [], skills: [] };
     const instructions = web.isOn() ? AGENT_INSTRUCTIONS : AGENT_INSTRUCTIONS_WEB_OFF;
-    return { tools: ["check_ui", "ui_examples"], skills: [], instructions };
+    return { tools: ["render_ui", "ui_examples"], skills: [], instructions };
   });
 
   bb.rpc.register(rpcContract, {
     async get_ui({ id }) {
-      const parsed = storedUiSchema.safeParse(await bb.storage.kv.get(`ui:${id}`));
-      if (!parsed.success) throw new Error(`UI ${id} not found`);
-      return { source: parsed.data.source };
+      const stored = await resolveStoredUi(id);
+      if (stored === null) throw new Error(`UI ${id} not found`);
+      return { source: stored.source, language: stored.language };
     },
     load_data: ({ threadId, path, raw }) => loadThreadFile(bb, threadId, path, { raw }),
     load_image: ({ threadId, path }) => loadThreadImage(bb, threadId, path),
@@ -305,6 +368,7 @@ export default async function plugin(bb: BbPluginApi) {
         (request) => loadThreadFile(bb, threadId, request.path, request),
         findImage,
         projectReader(project, environments, threadId),
+        resolveStoredUi,
       );
       return { markdown };
     },
@@ -338,6 +402,7 @@ export default async function plugin(bb: BbPluginApi) {
     project_threads: ({ threadId, ids }) => project.threads(threadId, ids),
     project_environments: ({ threadId }) => environments.environments(threadId, false),
     project_environment: ({ threadId, environmentId }) => environments.environment(threadId, environmentId),
+    usage_stats: ({ force }) => usageStats.getStats({ force }),
   });
 
   bb.cli.register(
@@ -352,6 +417,7 @@ export default async function plugin(bb: BbPluginApi) {
           options: {
             model: { type: "string", description: "Model ID; omitted, the project's default" },
             provider: { type: "string", description: "Provider ID; omitted, the project's remembered provider" },
+            reasoning: { type: "string", description: "Reasoning level (e.g. low, medium, high)" },
             title: { type: "string", description: "Subthread title" },
           },
           positionals: [{ name: "prompt", description: "The message to send", required: true }],
@@ -376,6 +442,7 @@ export default async function plugin(bb: BbPluginApi) {
               title: input.options.title,
               providerId: input.options.provider,
               model: input.options.model,
+              reasoningLevel: input.options.reasoning,
               pluginMetadata: { audience: "person" },
             });
             return { exitCode: 0, stdout: `${thread.id}\n` };
@@ -403,8 +470,32 @@ export default async function plugin(bb: BbPluginApi) {
               (request) => loadThreadFile(bb, threadId, request.path, request),
               findImage,
               projectReader(project, environments, threadId),
+              resolveStoredUi,
             );
             return { exitCode: 0, stdout: `${markdown}\n` };
+          },
+        }),
+        stats: cliCommand({
+          summary: "Show GenUI component usage statistics across active and archived BB threads",
+          options: {
+            json: { type: "boolean", description: "Output JSON" },
+            force: { type: "boolean", description: "Rescan every thread ignoring cached summaries" },
+            all: { type: "boolean", description: "Include unused (0-call) components in text output" },
+          },
+          async run(input) {
+            const report = await usageStats.getStats({ force: input.options.force === true });
+            if (input.options.json) return { exitCode: 0, stdout: `${JSON.stringify(report, null, 2)}\n` };
+            const rows = input.options.all ? report.components : report.components.filter((row) => row.calls > 0);
+            const lines = [
+              `Threads scanned: ${report.threadsTotal} (${report.threadsActive} active, ${report.threadsArchived} archived) · ${report.threadsWithUi} with UI`,
+              `Blocks: ${report.uiBlocks} ui, ${report.appBlocks} app (${report.directiveBlocks} via render_ui, ${report.brokenBlocks} broken)`,
+              `Components used: ${report.usedComponents}/${report.totalComponents} · ${report.totalCalls} total calls`,
+              "",
+              ...rows.map((row, index) =>
+                `${String(index + 1).padStart(2)}. ${row.name.padEnd(18)} ${String(row.calls).padStart(5)} calls  ${String(row.blocks).padStart(4)} blocks  ${String(row.threads).padStart(4)} threads  (${(row.share * 100).toFixed(1)}%)  [${row.group}]`,
+              ),
+            ];
+            return { exitCode: 0, stdout: `${lines.join("\n")}\n` };
           },
         }),
       },

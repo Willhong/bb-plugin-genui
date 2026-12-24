@@ -1,7 +1,7 @@
-// What agents are told about ```ui blocks. Sessions whose replies a person
+// What agents are told about inline UI. Sessions whose replies a person
 // reads get two sections (see server.ts); BB appends tool sections before
 // configure sections, so:
-// - UI_REFERENCE (the check_ui tool's instructions) comes first: the syntax,
+// - UI_REFERENCE (the render_ui tool's instructions) comes first: the syntax,
 //   the signatures of the components replies use most (CORE_COMPONENTS), and
 //   every other component by name only, generated from the catalog so the
 //   prompt cannot drift from what the parser accepts.
@@ -14,7 +14,7 @@
 // signature, notes, save command and gallery examples; ["all"] returns
 // FULL_REFERENCE (every signature, the icon names); ["app"] the ```app
 // contract. Until 0.3.2 all of it rode on every session, in four sections
-// (16,060 characters with BB's headers); the two now take about 7,800.
+// (16,060 characters with BB's headers); the two now take under 8,000.
 // BB refuses a tool whose instructions pass 4096 characters and truncates the
 // configure section there; instructions.test.ts holds both.
 import { ACTIONS, callSignature, COMPONENTS, componentSignature, type ComponentGroup, type ComponentName, type ComponentSpec } from "./core/catalog";
@@ -88,14 +88,14 @@ const actionList = Object.entries(ACTIONS)
   .join(" ");
 
 export const UI_REFERENCE = `# Inline UI reference
-Syntax: one statement per line. \`$x = 8\` is state inputs bind to; \`name = expr\` names a value and \`f = (a, b) => expr\` a function; each bare expression renders. JS expressions incl. ** ?: ?? \`\${x}\` [lists] {objects} x.y map/filter/find/join/length, plus round(x, d), fmt(x, d), sum, min, max, abs, entries, Load(path), sqrt floor ceil clamp range(a, b, step?). Named args go last: Slider($n, 0, 10, label: "N").
+The language of \`render_ui(spec)\`. Syntax: one statement per line. \`$x = 8\` is state inputs bind to (left out, an input's state starts at its default); \`name = expr\` names a value and \`f = (a, b) => expr\` a function; each bare expression renders. JS expressions incl. ** ?: ?? \`\${x}\` [lists] {objects} x.y map/filter/find/join/length, plus round(x, d), fmt(x, d), sum, min, max, abs, entries, Load(path), sqrt floor ceil clamp range(a, b, step?). Named args go last: Slider($n, 0, 10, label: "N").
 Components (? optional; tone: neutral|good|warn|bad|info if meaningful):
 ${coreSignatures}
 Others, by name: call ui_examples([names]) for the signature and an example before you first write one (["all"]: every signature):
 ${otherNames}
 Actions: ${actionList}; a list runs in order; a picked Send puts its text in the user's message.
-Data: Load("path") reads JSON/CSV/TSV/JSONL from the workspace, "$BB_THREAD_STORAGE/x.json" or /tmp into lists and objects, and other files (a log, tsc output) as text; never retype values a file or command output holds. Snippet and Image read files the same way; copy external screenshots there first. A Table, Chart or Metric not from Load takes source: "illustrative"|"user-provided"|URL (never Card).
-Games, simulations, custom visuals: \`\`\`app, a self-contained HTML page; read its contract with ui_examples(["app"]) first and check it with check_ui(spec, language: "app").`;
+Data: Load("path") reads JSON/CSV/TSV/JSONL from the workspace, "$BB_THREAD_STORAGE/x.json" or /tmp into lists and objects, and other files (a log, tsc output) as text; never retype values a file or command output holds. Snippet and Image read files the same way; copy external screenshots there first. Remote images need a working https:// URL. A Table, Chart or Metric not from Load takes source: "illustrative"|"user-provided"|URL (never Card).
+Games, simulations, custom visuals: a self-contained HTML page through render_ui(spec, language: "app"); read its contract with ui_examples(["app"]) first.`;
 
 /** What ui_examples(["all"]) returns: every signature, the actions and the icon names. */
 export const FULL_REFERENCE = `## Every component (? optional; tone: neutral|good|warn|bad|info)
@@ -127,11 +127,15 @@ const MAP_LINE = "- places or a route → Map; what no file shows → ImageSearc
  * ui_examples answer. They say the reply after a task is prose about what was
  * done, not "the worse answer": with that line, replies shrank to one
  * sentence plus UI.
+ * Since 0.4.0 the opening sends blocks through render_ui, which checks and
+ * stores a spec, and the reply carries only its ::ui line. ```ui and ```app
+ * fences in a reply still render; sessions are just not told to write them.
  */
 export const AGENT_INSTRUCTIONS = `# Inline UI
-This chat renders \`\`\`ui and \`\`\`app blocks as live UI; your reply is read in BB, not a terminal. The user wants a block wherever part of a reply is better seen or used than read: numbers, comparisons, flows, code, tool output, dates, places, steps to follow, choices. Write that part as its component, not as a markdown table, a numbered list of steps, pasted code or output, or an ASCII diagram. Tell the rest in prose: the answer, why, and what to do next. Prose says what the block means and leaves its numbers, rows and steps to it: no recap, no lone sentence over a card, no paragraphs in Text or Callout.
+Your reply is read in BB, not a terminal. To show a live UI block, call \`render_ui(spec)\`: it checks the spec and returns a \`::ui{id="…"}\` line; put that line unchanged, on its own line, where the block belongs, never the spec. On an error, fix the spec and call again.
+The user wants a block wherever part of a reply is better seen or used than read: numbers, comparisons, flows, code, tool output, dates, places, steps to follow, choices. Write that part as its component, not as a markdown table, numbered steps, pasted code or output, or an ASCII diagram. Tell the rest in prose: the answer, why, and what to do next. Prose says what the block means, not its numbers, rows and steps: no recap, no lone sentence over a card, no paragraphs in Text or Callout.
 Skip the block only when the whole reply is a few sentences with nothing to see: a definition, a yes/no, a short status, tests or a build that fully passed, or when the user asks for brevity. Simple is not a reason for prose: a recommendation still shows its options, a calculation its live calculator, a history its Timeline. In doubt, add the block.
-Only the message that ends your turn may hold a block: progress notes, thinking, files, commits, PR text and tool input are plain text; don't ask the user to decide anything mid-turn.
+Only the message that ends your turn may hold a \`::ui\` line: progress notes, thinking, files, commits, PR text and tool input are plain text; don't ask the user to decide anything mid-turn.
 Pick the component the content calls for:
 - a series → Chart; shares of a whole → SegmentedBar; a level against a limit → Gauge or Progress; key figures → Metric
 - a calculation or what-if → Slider or Stepper for the user's numbers, a result that recomputes live; items with amounts → EditableTable
@@ -140,8 +144,8 @@ Pick the component the content calls for:
 - code → Snippet(path, from, to), never pasted; a change → Changes or Diff; a file tree → Tree; JSON → Json; fields → KeyValue
 ${MAP_LINE}; an image → Image, Compare for before/after; pages you read → Sources
 After a task, say in prose what you did, found and left. Show tool output by Loading the file it saved to $BB_THREAD_STORAGE, never pasted: tests → Tests(Load(report)); a build or command log → Logs; a stack → StackTrace(text); lint, type errors, a review → Findings(Load(report) or [{severity, title, file, line, fix}]); what you checked → Acceptance([{name, status: passed|failed|blocked|untested}]); timings → Benchmark([{name, before, after}], unit).
-Questions: only when you stop and wait. When the user asks to pick, or your next step needs their choice, give controls, not questions in prose: for one either/or, Buttons with no action (the label is the answer); otherwise every question in one Form of labeled inputs (Choice, Radio, Checklist, Select, Slider, Toggle). Picks go into the user's message as "label: answer" lines: no submit label, no Send() text for an answer, no "anything else?" field. A Plan or Decision is already the question. If next steps are questions the user may ask, end with FollowUps.
-Wrap each block in one Card. Examples:
+Questions: only when you stop and wait. When the user asks to pick, or your next step needs their choice, give controls, not questions in prose: for one either/or, Buttons with no action (the label is the answer); otherwise every question in one Form of labeled inputs. Picks go into the user's message as "label: answer" lines: no submit label, no Send() text for an answer, no "anything else?" field. A Plan or Decision is already the question. If next steps are questions the user may ask, end with FollowUps.
+Wrap each spec in one Card. Example specs for \`render_ui\`:
 \`\`\`ui
 $seats = 10
 $plan = "Pro"
@@ -163,8 +167,7 @@ Card("Caching", [Button("Use in memory"), Button("Use Redis")])
 \`\`\`
 \`\`\`ui
 Card("npm run build fails", [Logs(Load("$BB_THREAD_STORAGE/build.log"), "npm run build", 2)])
-\`\`\`
-Before you send: each table, series, flow, code excerpt, set of dates or places, and choice is a block.`;
+\`\`\``;
 
 /** While the webLookups setting is off, the Map line gives way to this one. */
 export const WEB_LOOKUPS_OFF =
