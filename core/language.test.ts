@@ -98,6 +98,23 @@ Stack(items.filter(i => i.n > 0).map((i, k) => Badge(\`\${k + 1}. \${i.name}\`))
     expect(keys).toEqual(["1:32#0", "1:49#0#0", "1:49#0#1", "1:32#1", "1:49#1#0"]);
   });
 
+  it("sorts, reverses and replaces like JS, leaving the source list as it was", () => {
+    const { roots, messages } = render(`rows = [{path: "/w/a", gib: 2}, {path: "/w/b", gib: 10}, {path: "/w/c", gib: 9}]
+Stack([
+  rows.sort((a, b) => b.gib - a.gib).map(r => r.path.replace("/w/", "")).join(),
+  rows.map(r => r.gib).join(),
+  [10, 9, 1].sort().join() + " " + ["b", "a"].toSorted().join() + " " + [1, 2, 3].reverse().join(),
+  "a-b-c".replace("-", "$&+") + " " + "a-b-c".replaceAll("-", "/"),
+  Number("12.5") + 1 + " " + (Number("n/a") ?? "none") + " " + String(3)
+])`);
+    expect(messages).toEqual([]);
+    expect(children(roots[0]).map((t) => t.props.text)).toEqual(["b,c,a", "2,10,9", "1,9,10 a,b 3,2,1", "a$&+b-c a/b/c", "13.5 none 3"]);
+    expect(errors("Text([1].sort(x => x).join())")[0]).toContain("takes a function of two items");
+    expect(errors("Text([1].sort(1).join())")[0]).toContain("takes a function of two items");
+    expect(errors("Text(length([1]))")[0]).toContain("`list.length`");
+    expect(errors("Text(sort([1]).join())")[0]).toContain("`value.sort(…)`");
+  });
+
   it("evaluates templates, functions, methods and JS-like operators", () => {
     const { roots, messages } = render(`$n = 1234.5
 data = {count: 3}

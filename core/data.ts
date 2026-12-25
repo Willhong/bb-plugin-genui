@@ -23,76 +23,104 @@ export function dataKey(request: DataRequest): string {
 /** Lines a Snippet shows at most; longer ranges are cut at `from + MAX_SNIPPET_LINES - 1`. */
 export const MAX_SNIPPET_LINES = 400;
 
-/** The path of a `Load` argument when it is a plain string (no `${}`), else null. */
-export function loadPath(arg: Expr | undefined): string | null {
-  if (arg?.type === "literal" && typeof arg.value === "string") return arg.value;
-  if (arg?.type === "template" && arg.parts.length === 0) return arg.quasis[0];
-  return null;
+const NO_NAMES: ReadonlySet<string> = new Set();
+
+/**
+ * The path of a `Load` argument when the source alone settles it, else null: a
+ * string, or strings joined with `+` or `${}`, through names that hold one
+ * (`dir = "out"`, then `Load(dir + "/rows.csv")`). `$state`, the parameters in
+ * `bound` and anything else the UI computes are not known before it runs.
+ */
+export function loadPath(arg: Expr | undefined, named: Program["named"], bound: ReadonlySet<string> = NO_NAMES): string | null {
+  const constant = (expr: Expr, hidden: ReadonlySet<string>, open: readonly string[]): string | null => {
+    switch (expr.type) {
+      case "literal":
+        return typeof expr.value === "string" ? expr.value : null;
+      case "template": {
+        const parts = expr.parts.map((part) => constant(part, hidden, open));
+        if (parts.includes(null)) return null;
+        return expr.quasis.map((text, index) => text + (parts[index] ?? "")).join("");
+      }
+      case "binary": {
+        if (expr.op !== "+") return null;
+        const left = constant(expr.left, hidden, open);
+        const right = left === null ? null : constant(expr.right, hidden, open);
+        return left === null || right === null ? null : left + right;
+      }
+      case "ident": {
+        const value = hidden.has(expr.name) || open.includes(expr.name) ? undefined : named.get(expr.name)?.value;
+        return value === undefined ? null : constant(value, NO_NAMES, [...open, expr.name]);
+      }
+      default:
+        return null;
+    }
+  };
+  return arg === undefined ? null : constant(arg, bound, []);
 }
 
 /** Files the spec reads: Load paths (parsed) and Snippet paths (raw), in source order, deduplicated. */
 export function collectLoads(program: Program): DataRequest[] {
   const found: { readonly request: DataRequest; readonly pos: Pos }[] = [];
-  const visit = (expr: Expr): void => {
+  const visit = (expr: Expr, bound: ReadonlySet<string>): void => {
     switch (expr.type) {
       case "literal":
       case "state":
       case "ident":
         return;
       case "template":
-        expr.parts.forEach(visit);
+        for (const part of expr.parts) visit(part, bound);
         return;
       case "list":
-        expr.items.forEach(visit);
+        for (const item of expr.items) visit(item, bound);
         return;
       case "object":
-        for (const entry of expr.entries) visit(entry.value);
+        for (const entry of expr.entries) visit(entry.value, bound);
         return;
       case "unary":
-        visit(expr.operand);
+        visit(expr.operand, bound);
         return;
       case "binary":
-        visit(expr.left);
-        visit(expr.right);
+        visit(expr.left, bound);
+        visit(expr.right, bound);
         return;
       case "conditional":
-        visit(expr.test);
-        visit(expr.then);
-        visit(expr.else);
+        visit(expr.test, bound);
+        visit(expr.then, bound);
+        visit(expr.else, bound);
         return;
       case "member":
-        visit(expr.object);
+        visit(expr.object, bound);
         return;
       case "index":
-        visit(expr.object);
-        visit(expr.index);
+        visit(expr.object, bound);
+        visit(expr.index, bound);
         return;
       case "arrow":
-        visit(expr.body);
+        visit(expr.body, new Set([...bound, ...expr.params]));
         return;
       case "method":
-        visit(expr.object);
-        expr.args.forEach(visit);
-        for (const arg of expr.named) visit(arg.value);
+        visit(expr.object, bound);
+        for (const arg of expr.args) visit(arg, bound);
+        for (const arg of expr.named) visit(arg.value, bound);
         return;
       case "call": {
         if (expr.name === "Load") {
-          const path = loadPath(expr.args[0]);
+          const path = loadPath(expr.args[0], program.named, bound);
           if (path) found.push({ request: { path, raw: false }, pos: expr.pos });
         } else if (expr.name === "Snippet") {
           // The path is the first argument, or named `path:`.
-          const path = loadPath(expr.args[0] ?? expr.named.find((arg) => arg.name === "path")?.value);
+          const path = loadPath(expr.args[0] ?? expr.named.find((arg) => arg.name === "path")?.value, program.named, bound);
           if (path) found.push({ request: { path, raw: true }, pos: expr.pos });
         }
-        expr.args.forEach(visit);
-        for (const arg of expr.named) visit(arg.value);
+        for (const arg of expr.args) visit(arg, bound);
+        for (const arg of expr.named) visit(arg.value, bound);
         return;
       }
     }
   };
-  for (const decl of program.states) visit(decl.value);
-  for (const decl of program.named.values()) visit(decl.value);
-  program.roots.forEach(visit);
+  for (const decl of program.states) visit(decl.value, NO_NAMES);
+  for (const decl of program.named.values()) visit(decl.value, NO_NAMES);
+  for (const root of program.roots) visit(root, NO_NAMES);
   found.sort((a, b) => a.pos.line - b.pos.line || a.pos.column - b.pos.column);
   const requests = new Map<string, DataRequest>();
   for (const { request } of found) if (!requests.has(dataKey(request))) requests.set(dataKey(request), request);
@@ -103,8 +131,8 @@ export function collectLoads(program: Program): DataRequest[] {
  * The files the given expressions read their data from: every `Load` they
  * reach, following named values, `$state` initializers and named functions
  * to their definitions (each once, so a cycle ends), in the order reached.
- * An arrow's parameters shadow the top-level names they share. Only plain
- * string paths count, the only ones collectLoads has the host fetch.
+ * An arrow's parameters shadow the top-level names they share. Only paths
+ * the source settles count, the only ones collectLoads has the host fetch.
  */
 export function loadsReached(program: Program, exprs: readonly Expr[]): string[] {
   const paths = new Set<string>();
@@ -164,7 +192,7 @@ export function loadsReached(program: Program, exprs: readonly Expr[]): string[]
         return;
       case "call": {
         if (expr.name === "Load") {
-          const path = loadPath(expr.args[0]);
+          const path = loadPath(expr.args[0], program.named, bound);
           if (path) paths.add(path);
           return;
         }

@@ -184,7 +184,10 @@ async function readThreadFile(bb: BbPluginApi, threadId: string, requested: stri
     attempts = under(roots.workspace, requested);
   }
   if (attempts.length === 0) {
-    return { ok: false, error: "only files in this thread's workspace, its thread storage or /tmp can be loaded" };
+    return {
+      ok: false,
+      error: `only files in this thread's workspace, its thread storage or /tmp can be loaded; copy it first: cp "${requested}" "$BB_THREAD_STORAGE/"`,
+    };
   }
   let first: FileContent | undefined;
   for (const attempt of attempts) {
@@ -211,7 +214,11 @@ async function readInRoot(bb: BbPluginApi, { root, target }: Attempt, maxBytes: 
 
 async function loadWith(read: FileReader, requested: string, raw: boolean): Promise<LoadedData> {
   const file = await read(requested, MAX_DATA_BYTES);
-  if (!file.ok) return file;
+  if (!file.ok) {
+    return file.error.endsWith("-byte limit")
+      ? { ok: false, error: `${file.error}; save only the fields and rows the block shows to a smaller file and load that` }
+      : file;
+  }
   if (file.encoding !== "utf8") return { ok: false, error: "not a text file" };
   if (!raw) return parseDataFile(requested, file.content);
   return { ok: true, value: file.content.startsWith("\uFEFF") ? file.content.slice(1) : file.content };

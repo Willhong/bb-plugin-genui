@@ -6,7 +6,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+- **More of the JS agents write:** `.sort()`, `.toSorted()` and `.reverse()` on lists (a copy; the source list stays as it was), `.replace()` and `.replaceAll()` on text, `Number(x)` and `String(x)`.
+- **`Load` and `Snippet` paths joined from constant strings:** `dir = "$BB_THREAD_STORAGE/run-1"`, then `Load(dir + "/rows.csv")` or `` Load(`${dir}/rows.csv`) ``. A path that depends on `$state`, a function's parameter or loaded data is still refused, since files are read before the UI runs.
+- **`Compare(a, b)`** beside `Compare([a, b])`, and `Image(src, "Label")` as an item. A list of `Image(...)` used to pass the check and then show nothing.
+
 ### Changed
+- A refused `Load` says what to do next: the `cp` command for a file outside the thread's folders, a smaller file for one over 2 MB. `length(list)` or `sort(list)` names the right form (`list.length`).
 - **Half the instructions per session.** Sessions whose replies you read get two instruction sections instead of four: under 8,000 characters instead of 16,060. The text now teaches 0.4.0's `render_ui` flow in place of 0.4.0's longer sections. Every session still gets the syntax, the signatures of the components replies use most, when to use which component, how questions work and the worked examples; the other components are named, and their signatures, notes and save commands come from `ui_examples`. `ui_examples(["all"])` lists every signature. The code-work guidance is now part of the main section.
 - The split was kept after a comparison on 32 scenarios (made on 0.3.2, before `render_ui`) rebuilt from real threads, four runs each on Sonnet 5.5 and Opus 5.5 with the old and new text: Sonnet decided better when to write a block and wrote more blocks that pass `check_ui`'s checks; Opus stayed within a run or two of before. An agent writing a component the session only names for the first time may call `ui_examples` once more.
 

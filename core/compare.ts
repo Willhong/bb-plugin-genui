@@ -2,7 +2,7 @@
 // images (the first is the reference), their labels and capture conditions,
 // which conditions differ between two of them, and how a candidate of another
 // size is fitted onto the reference. Pure.
-import { isPlainObject } from "./evaluate";
+import { isNode, isPlainObject } from "./evaluate";
 import type { Value } from "./types";
 
 export interface CompareImage {
@@ -108,7 +108,8 @@ export function readCompare(value: Value | undefined): CompareRead {
   const images: CompareImage[] = [];
   let ignored = 0;
   for (const item of value as readonly Value[]) {
-    const entry: Readonly<Record<string, Value>> | null = isPlainObject(item) ? item : null;
+    // `Image(src, "Label")` in the list is a node: its props name the image.
+    const entry: Readonly<Record<string, Value>> | null = isNode(item) ? item.props : isPlainObject(item) ? item : null;
     const raw = entry === null ? item : SRC_KEYS.map((key) => entry[key]).find((field) => typeof field === "string" && field.trim() !== "");
     if (typeof raw !== "string" || raw.trim() === "") {
       ignored++;

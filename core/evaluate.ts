@@ -15,6 +15,8 @@ import {
   LAMBDA_METHODS,
   stateMismatch,
   type Kind,
+  SORT_METHODS,
+  spreadArgs,
 } from "./validate";
 
 /** Longest string any operation may produce; repeated doubling would otherwise exhaust memory. */
@@ -89,7 +91,7 @@ export function isPlainObject(value: Value): value is PlainObject {
   return kindOf(value) === "object";
 }
 
-function isNode(value: Value): value is UiNode {
+export function isNode(value: Value): value is UiNode {
   return kindOf(value) === "node";
 }
 
@@ -177,7 +179,8 @@ function fmt(value: number, digits: number | undefined): string {
 
 /** The expression passed for `params[index]`, positionally or by name. */
 function argument(call: CallExpr, params: readonly ParamSpec[], index: number): Expr | undefined {
-  return index < call.args.length ? call.args[index] : call.named.find((arg) => arg.name === params[index].name)?.value;
+  const args = spreadArgs(call, params);
+  return index < args.length ? args[index] : call.named.find((arg) => arg.name === params[index].name)?.value;
 }
 
 interface Scope {
@@ -723,6 +726,13 @@ class Interpreter {
           call.pos,
         );
       }
+      case "Number": {
+        if (typeof args[0] === "number" || args[0] === null) return args[0];
+        const read = Number(toText(args[0], call.args[0].pos).trim() || Number.NaN);
+        return Number.isFinite(read) ? read : null;
+      }
+      case "String":
+        return toText(args[0], call.args[0].pos);
       case "Load": {
         const path = this.text(args[0], call.args[0].pos, "Load()");
         const loaded = this.data.get(dataKey({ path, raw: false }));
@@ -757,6 +767,7 @@ class Interpreter {
   private method(call: Extract<Expr, { type: "method" }>, scope: Scope | null): Value {
     const receiver = this.expr(call.object, scope);
     if (isList(receiver) && LAMBDA_METHODS.has(call.name)) return this.lambdaMethod(receiver, call, scope);
+    if (isList(receiver) && SORT_METHODS.has(call.name)) return this.sorted(receiver, call, scope);
     const args = call.args.map((arg) => this.expr(arg, scope));
     const label = `.${call.name}()`;
     const textAt = (index: number) => this.text(args[index], call.args[index].pos, label);
@@ -774,6 +785,8 @@ class Interpreter {
           return receiver.includes(args[0]);
         case "indexOf":
           return receiver.indexOf(args[0]);
+        case "reverse":
+          return [...receiver].reverse();
       }
     } else if (typeof receiver === "string") {
       switch (call.name) {
@@ -787,6 +800,12 @@ class Interpreter {
           return receiver.slice(...bounds());
         case "split":
           return checkLength(receiver.split(textAt(0)), call.pos);
+        case "replace":
+        case "replaceAll": {
+          // A function, so `$&` in the new text stays text.
+          const [from, to] = [textAt(0), () => textAt(1)];
+          return checkString(call.name === "replace" ? receiver.replace(from, to) : receiver.replaceAll(from, to), call.pos);
+        }
         case "trim":
           return receiver.trim();
         case "toUpperCase":
@@ -799,6 +818,26 @@ class Interpreter {
       return roundTo(receiver, digits).toFixed(digits);
     }
     throw new RuntimeError(call.pos, `\`${label}\` is not available on ${describe(receiver)}`);
+  }
+
+  /** `.sort()`: a sorted copy, by the given comparison, else numbers by size and the rest as text. */
+  private sorted(list: readonly Value[], call: Extract<Expr, { type: "method" }>, scope: Scope | null): Value {
+    checkLength(list, call.pos);
+    const compare = call.args[0];
+    if (compare === undefined) {
+      return list.every((item) => typeof item === "number")
+        ? [...list].sort((a, b) => (a as number) - (b as number))
+        : [...list].sort((a, b) => toText(a, call.pos).localeCompare(toText(b, call.pos)));
+    }
+    if (compare.type !== "arrow") throw new RuntimeError(compare.pos, "`.sort()` takes a function of two items");
+    const [first, second] = compare.params;
+    return [...list].sort((a, b) =>
+      this.number(
+        this.expr(compare.body, { name: second, value: b, parent: { name: first, value: a, parent: scope } }),
+        compare.pos,
+        "`.sort()`'s function",
+      ),
+    );
   }
 
   private lambdaMethod(list: readonly Value[], call: Extract<Expr, { type: "method" }>, scope: Scope | null): Value {

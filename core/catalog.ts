@@ -55,6 +55,8 @@ export interface ParamSpec {
    * line, for every component that takes it (`source:`).
    */
   readonly unlisted?: true;
+  /** A `list` param, alone in its component, whose items may also be written as the arguments: `Compare(a, b)`. */
+  readonly spread?: true;
 }
 
 export interface ComponentSpec {
@@ -619,7 +621,7 @@ export const COMPONENTS = {
   },
   Compare: {
     group: "Evidence",
-    params: [{ name: "images", kind: "list" }],
+    params: [{ name: "images", kind: "list", spread: true }],
     summary: "a visual difference vs a reference or before/after: [src | {src, label?}], reference first; wipe, blink, pixel diff",
   },
   Transcript: {
@@ -739,6 +741,8 @@ export const FUNCTIONS = {
   keys: "keys(object) → list of keys",
   values: "values(object) → list of values",
   entries: "entries(object) → list of [key, value]",
+  Number: "Number(text) → number, or null when it is not one",
+  String: "String(value) → text",
   Load: "Load(path): JSON/CSV/TSV/JSONL/text file, workspace-relative or in thread storage",
 } as const;
 
@@ -759,11 +763,16 @@ export const METHODS = {
     "slice",
     "includes",
     "indexOf",
+    "sort",
+    "toSorted",
+    "reverse",
   ],
   string: [
     "includes",
     "slice",
     "split",
+    "replace",
+    "replaceAll",
     "trim",
     "toUpperCase",
     "toLowerCase",
