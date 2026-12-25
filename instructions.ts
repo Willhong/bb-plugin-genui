@@ -88,13 +88,13 @@ const actionList = Object.entries(ACTIONS)
   .join(" ");
 
 export const UI_REFERENCE = `# Inline UI reference
-The language of \`render_ui(spec)\`. Syntax: one statement per line. \`$x = 8\` is state inputs bind to (left out, an input's state starts at its default); \`name = expr\` names a value and \`f = (a, b) => expr\` a function; each bare expression renders. JS expressions incl. ** ?: ?? \`\${x}\` [lists] {objects} x.y map/filter/find/join/length, plus round(x, d), fmt(x, d), sum, min, max, abs, entries, Load(path), sqrt floor ceil clamp range(a, b, step?). Named args go last: Slider($n, 0, 10, label: "N").
+The language of \`render_ui(spec)\`. Syntax: one statement per line. \`$x = 8\` is state inputs bind to (left out, an input's state starts at its default); \`name = expr\` names a value and \`f = (a, b) => expr\` a function; each bare expression renders. JS expressions incl. ** ?: ?? \`\${x}\` [lists] {objects} x.y list.length .map/filter/find/sort/join/replace(), plus round(x, d), fmt(x, d), sum, min, max, abs, entries, Load(path), sqrt floor ceil clamp range(a, b, step?). Named args go last: Slider($n, 0, 10, label: "N").
 Components (? optional; tone: neutral|good|warn|bad|info if meaningful):
 ${coreSignatures}
 Others, by name: call ui_examples([names]) for the signature and an example before you first write one (["all"]: every signature):
 ${otherNames}
 Actions: ${actionList}; a list runs in order; a picked Send puts its text in the user's message.
-Data: Load("path") reads JSON/CSV/TSV/JSONL from the workspace, "$BB_THREAD_STORAGE/x.json" or /tmp into lists and objects, and other files (a log, tsc output) as text; never retype values a file or command output holds. Snippet and Image read files the same way; copy external screenshots there first. Remote images need a working https:// URL. A Table, Chart or Metric not from Load takes source: "illustrative"|"user-provided"|URL (never Card).
+Data: Load("path") reads JSON/CSV/TSV/JSONL from the workspace, "$BB_THREAD_STORAGE/x.json" or /tmp into lists and objects, and other files (a log, tsc output) as text; never retype values a file or command output holds. A file elsewhere: cp it there first. Over 2 MB: save the fields and rows you show to a smaller file. Snippet and Image read files the same way. Remote images need a working https:// URL. A Table, Chart or Metric not from Load takes source: "illustrative"|"user-provided"|URL (never Card).
 Games, simulations, custom visuals: a self-contained HTML page through render_ui(spec, language: "app"); read its contract with ui_examples(["app"]) first.`;
 
 /** What ui_examples(["all"]) returns: every signature, the actions and the icon names. */
@@ -142,7 +142,7 @@ Pick the component the content calls for:
 - options against criteria → Decision(options, criteria); work to approve first → Plan(steps); items on several attributes → Table; products, places, people → Entity cards in a Grid
 - a flow, lifecycle or architecture → Diagram, details on key nodes; steps to follow → Walkthrough or Steps; dated events → Timeline; phases → Roadmap
 - code → Snippet(path, from, to), never pasted; a change → Changes or Diff; a file tree → Tree; JSON → Json; fields → KeyValue
-${MAP_LINE}; an image → Image, Compare for before/after; pages you read → Sources
+${MAP_LINE}; an image → Image, before/after → Compare(before, after); pages you read → Sources
 After a task, say in prose what you did, found and left. Show tool output by Loading the file it saved to $BB_THREAD_STORAGE, never pasted: tests → Tests(Load(report)); a build or command log → Logs; a stack → StackTrace(text); lint, type errors, a review → Findings(Load(report) or [{severity, title, file, line, fix}]); what you checked → Acceptance([{name, status: passed|failed|blocked|untested}]); timings → Benchmark([{name, before, after}], unit).
 Questions: only when you stop and wait. When the user asks to pick, or your next step needs their choice, give controls, not questions in prose: for one either/or, Buttons with no action (the label is the answer); otherwise every question in one Form of labeled inputs. Picks go into the user's message as "label: answer" lines: no submit label, no Send() text for an answer, no "anything else?" field. A Plan or Decision is already the question. If next steps are questions the user may ask, end with FollowUps.
 Wrap each spec in one Card. Example specs for \`render_ui\`:

@@ -9,6 +9,7 @@ import {
   sizeWarning,
   type CompareImage,
 } from "./compare";
+import { compile, evaluate, initialState } from "./index";
 import type { Value } from "./types";
 
 function images(value: Value): readonly CompareImage[] {
@@ -18,6 +19,19 @@ function images(value: Value): readonly CompareImage[] {
 }
 
 describe("readCompare", () => {
+  it("reads images written as Image(...), in a list or as the arguments", () => {
+    const label = (source: string) => {
+      const { program } = compile(source);
+      if (program === null) throw new Error(`does not compile: ${source}`);
+      return images(evaluate(program, initialState(program)).roots[0]!.props.images as Value).map(({ src, label }) => [src, label]);
+    };
+    const both = [["a.png", "Native"], ["b.png", "Panel"]];
+    expect(label('Compare(Image("a.png", "Native"), Image("b.png", "Panel"))')).toEqual(both);
+    expect(label('Compare([Image("a.png", "Native"), Image("b.png", "Panel")])')).toEqual(both);
+    expect(label('Compare("a.png", "b.png")')).toEqual([["a.png", "Reference"], ["b.png", "b.png"]]);
+    expect(label('shots = () => ["a.png", "b.png"]\nCompare(shots())')).toEqual([["a.png", "Reference"], ["b.png", "b.png"]]);
+  });
+
   it("reads bare srcs: the first is the reference, the others are named after their file", () => {
     expect(images(["shots/before.png", "https://example.com/a/after%20fix.png?v=2"])).toEqual([
       { src: "shots/before.png", label: "Reference", named: false, note: null, meta: [] },

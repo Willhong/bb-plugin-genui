@@ -50,11 +50,22 @@ describe("Load validation", () => {
 
   it("rejects computed paths so hosts can fetch before evaluating", () => {
     const literalOnly = expect.stringContaining("`Load` takes a plain string path");
-    expect(errors('name = "x"\nText(Load(name + ".json"))')).toEqual([literalOnly]);
+    expect(errors('r = Load("a.json")\nText(Load(r.next))')).toEqual([literalOnly]);
+    expect(errors('name = "x"\nread = (name) => Load(name + ".json")\nText(read("y"))')).toEqual([literalOnly]);
+    expect(errors('a = b + "x"\nb = a + "y"\nText(Load(a))')).toContainEqual(literalOnly);
     expect(errors('$file = "a.csv"\nText(Load($file))')).toEqual([literalOnly]);
     expect(errors('$n = 1\nText(Load(`part-${$n}.json`))')).toEqual([literalOnly]);
     expect(errors("Text(Load(42))")).toEqual([literalOnly]);
     expect(errors('Text(Load(""))')).toEqual(["`Load` needs a file path"]);
+  });
+
+  it("joins constant strings, so a folder is named once", () => {
+    const source = 'dir = "$BB_THREAD_STORAGE/run-1"\nsub = `${dir}/out`\nText(Load(dir + "/a.md"))\nText(Load(`${sub}/b.md`))';
+    const spec = program(source);
+    const paths = ["$BB_THREAD_STORAGE/run-1/a.md", "$BB_THREAD_STORAGE/run-1/out/b.md"];
+    expect(collectLoads(spec).map(({ path }) => path)).toEqual(paths);
+    const data = new Map(paths.map((path, index): [string, LoadedData] => [dataKey({ path, raw: false }), { ok: true, value: `file ${index}` }]));
+    expect(evaluate(spec, initialState(spec, data), data).roots.map((node) => node.props.text)).toEqual(["file 0", "file 1"]);
   });
 
   it("takes exactly one argument", () => {
@@ -76,10 +87,10 @@ describe("Snippet validation", () => {
 
   it("rejects computed paths so hosts can fetch before evaluating", () => {
     const literalOnly = expect.stringContaining("`Snippet` takes its path as a literal string");
-    expect(errors('name = "a.ts"\nSnippet(name)')).toEqual([literalOnly]);
+    expect(errors('names = ["a.ts"]\nSnippet(names[0])')).toEqual([literalOnly]);
     expect(errors('$file = "a.ts"\nSnippet($file)')).toEqual([literalOnly]);
     expect(errors('$n = 1\nSnippet(`part-${$n}.ts`)')).toEqual([literalOnly]);
-    expect(errors('Snippet(path: "src/" + "a.ts")')).toEqual([literalOnly]);
+    expect(errors('[1].map(n => Snippet(path: "src/" + n))')).toEqual([literalOnly]);
     expect(errors('Snippet("")')).toEqual(["`Snippet` needs a file path"]);
   });
 });

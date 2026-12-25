@@ -26,12 +26,16 @@ type MethodName = (typeof METHODS)[keyof typeof METHODS][number];
 /** Methods whose single argument is an arrow `(item, index?) => ...`. */
 export const LAMBDA_METHODS: ReadonlySet<string> = new Set(["map", "filter", "find", "some", "every"]);
 
+/** Both give a sorted copy: nothing in a spec is changed in place. */
+export const SORT_METHODS: ReadonlySet<string> = new Set(["sort", "toSorted"]);
+
 type Arity = readonly [min: number, max: number];
 
 const METHOD_ARITY: ReadonlyMap<string, Arity> = new Map(
   Object.entries({
     map: [1, 1], filter: [1, 1], find: [1, 1], some: [1, 1], every: [1, 1],
     join: [0, 1], slice: [0, 2], includes: [1, 1], indexOf: [1, 1],
+    sort: [0, 1], toSorted: [0, 1], reverse: [0, 0], replace: [2, 2], replaceAll: [2, 2],
     split: [1, 1], trim: [0, 0], toUpperCase: [0, 0], toLowerCase: [0, 0],
     startsWith: [1, 1], endsWith: [1, 1], toFixed: [0, 1],
   } satisfies Record<MethodName, Arity>),
@@ -39,16 +43,26 @@ const METHOD_ARITY: ReadonlyMap<string, Arity> = new Map(
 
 const FUNCTION_ARITY: ReadonlyMap<string, Arity> = new Map(
   Object.entries({
-    round: [1, 2], fmt: [1, 2], sum: [1, 1], min: [1, Infinity], max: [1, Infinity], abs: [1, 1], Load: [1, 1],
+    round: [1, 2], fmt: [1, 2], sum: [1, 1], min: [1, Infinity], max: [1, Infinity], abs: [1, 1], Load: [1, 1], Number: [1, 1], String: [1, 1],
     keys: [1, 1], values: [1, 1], entries: [1, 1], floor: [1, 1], ceil: [1, 1], sqrt: [1, 1], pow: [2, 2],
     sin: [1, 1], cos: [1, 1], tan: [1, 1], asin: [1, 1], acos: [1, 1], atan: [1, 1], atan2: [2, 2],
     clamp: [3, 3], lerp: [3, 3], range: [2, 3], random: [1, 1],
   } satisfies Record<FunctionName, Arity>),
 );
 
+/**
+ * A call's positional arguments. For a component whose one param is a `spread`
+ * list, items written as the arguments (`Compare(a, b)`) are that list.
+ */
+export function spreadArgs(call: CallExpr, params: readonly ParamSpec[]): readonly Expr[] {
+  // One argument is the list itself, whatever expression gives it.
+  if (params[0]?.spread !== true || call.args.length < 2) return call.args;
+  return [{ type: "list", items: call.args, pos: call.args[0].pos }];
+}
+
 const ACTION_LIST = [...ACTION_SPECS].map(([name, spec]) => signature(name, spec)).join(", ");
 export const ARROW_ONLY =
-  "arrow functions can only be declared as a named function (`share = p => ...`), passed to map, filter, find, some or every, or given as a value of a list or object (a Scene's `t => [...]`, a surface's `f`)";
+  "arrow functions can only be declared as a named function (`share = p => ...`), passed to map, filter, find, some, every or sort, or given as a value of a list or object (a Scene's `t => [...]`, a surface's `f`)";
 
 /**
  * Named args models reach for to style a component (lowercased). None exist:
@@ -560,7 +574,13 @@ class Validator {
       this.diagnostics.report(expr.pos, `\`.${expr.name}()\` takes ${arityText(arity)}`);
     }
     const [first, ...rest] = expr.args;
-    if (LAMBDA_METHODS.has(expr.name) && first !== undefined) {
+    if (SORT_METHODS.has(expr.name) && first !== undefined) {
+      if (first.type !== "arrow" || first.params.length !== 2) {
+        this.diagnostics.report(first.pos, `\`.${expr.name}()\` takes a function of two items, as in \`(a, b) => b.size - a.size\``);
+      }
+      if (first.type === "arrow") this.check(first.body, [...params, ...first.params], refs);
+      else this.check(first, params, refs);
+    } else if (LAMBDA_METHODS.has(expr.name) && first !== undefined) {
       if (first.type !== "arrow") {
         this.diagnostics.report(first.pos, `\`.${expr.name}()\` takes a function, as in \`x => x.price\``);
         this.check(first, params, refs);
@@ -580,7 +600,7 @@ class Validator {
     const spec = COMPONENT_SPECS.get(expr.name) ?? ACTION_SPECS.get(expr.name);
     const own = this.named.get(expr.name)?.value;
     if (spec !== undefined) {
-      this.catalogCall(expr, spec);
+      this.catalogCall(expr, spec, params);
     } else if (own?.type === "arrow" && !params.includes(expr.name)) {
       if (expr.named.length > 0) {
         this.diagnostics.report(expr.named[0].pos, `\`${expr.name}\` takes positional arguments only`);
@@ -601,7 +621,7 @@ class Validator {
         if (expr.args.length < arity[0] || expr.args.length > arity[1]) {
           this.diagnostics.report(expr.pos, `\`${expr.name}\` takes ${arityText(arity)}: ${FUNCTIONS[expr.name as FunctionName]}`);
         } else if (expr.name === "Load") {
-          this.literalPath(expr.args[0], "Load");
+          this.literalPath(expr.args[0], "Load", params);
         }
       }
     }
@@ -620,6 +640,8 @@ class Validator {
     if (this.named.has(name) || params.includes(name) || this.states.has(name)) {
       return `\`${name}\` is a value and cannot be called; only components, actions and functions can`;
     }
+    if (name === "length") return "`length` is a property, not a function: `list.length`";
+    if (METHOD_ARITY.has(name)) return `\`${name}\` is a method, not a function: \`value.${name}(…)\``;
     const isFunctionLike = name[0] === name[0].toLowerCase();
     const candidates = [...COMPONENT_SPECS.keys(), ...ACTION_SPECS.keys(), ...FUNCTION_ARITY.keys()];
     const fallback = isFunctionLike
@@ -629,8 +651,8 @@ class Validator {
   }
 
   /** The host fetches files before evaluating, so the path must be readable from the source alone. */
-  private literalPath(arg: Expr, owner: "Load" | "Snippet"): void {
-    const path = loadPath(arg);
+  private literalPath(arg: Expr, owner: "Load" | "Snippet", params: readonly string[]): void {
+    const path = loadPath(arg, this.named, new Set(params));
     if (path === null) {
       const usage =
         owner === "Load"
@@ -638,7 +660,7 @@ class Validator {
           : '`Snippet` takes its path as a literal string, as in Snippet("src/app.ts", 10, 40)';
       this.diagnostics.report(
         arg.pos,
-        `${usage}; the file is read before the UI runs, so the path cannot be computed or use \`\${}\``,
+        `${usage}; the file is read before the UI runs, so the path cannot depend on \`$state\`, a function's parameter or loaded data`,
       );
     } else if (path.trim() === "") {
       this.diagnostics.report(arg.pos, `\`${owner}\` needs a file path`);
@@ -646,11 +668,12 @@ class Validator {
   }
 
   /** Maps arguments onto catalog params and checks what is knowable before evaluation. */
-  private catalogCall(expr: CallExpr, spec: ComponentSpec): void {
+  private catalogCall(expr: CallExpr, spec: ComponentSpec, params: readonly string[]): void {
     const sig = signature(expr.name, spec);
-    const slots: (Expr | undefined)[] = spec.params.map((_, index) => expr.args[index]);
-    if (expr.args.length > spec.params.length) {
-      this.diagnostics.report(expr.args[spec.params.length].pos, `too many arguments: ${sig}`);
+    const args = spreadArgs(expr, spec.params);
+    const slots: (Expr | undefined)[] = spec.params.map((_, index) => args[index]);
+    if (args.length > spec.params.length) {
+      this.diagnostics.report(args[spec.params.length].pos, `too many arguments: ${sig}`);
     }
     for (const arg of expr.named) {
       const index = spec.params.findIndex((param) => param.name === arg.name);
@@ -672,14 +695,14 @@ class Validator {
       if (slot === undefined) {
         if (!param.optional) this.diagnostics.report(expr.pos, `\`${expr.name}\` is missing \`${param.name}\`: ${sig}`);
       } else {
-        this.checkParam(expr.name, param, slot);
+        this.checkParam(expr.name, param, slot, params);
       }
     });
   }
 
-  private checkParam(owner: string, param: ParamSpec, slot: Expr): void {
+  private checkParam(owner: string, param: ParamSpec, slot: Expr, params: readonly string[]): void {
     const label = `\`${owner}\` ${param.name}`;
-    if (owner === "Snippet" && param.name === "path") this.literalPath(slot, "Snippet");
+    if (owner === "Snippet" && param.name === "path") this.literalPath(slot, "Snippet", params);
     // A bare state name (`plan` for `$plan`) is already reported with a `$` suggestion.
     const isBareState = slot.type === "ident" && this.states.has(slot.name);
     if (param.kind === "binding" && slot.type !== "state" && !isBareState) {

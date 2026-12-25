@@ -166,6 +166,7 @@ describe("check_ui image access", () => {
     expect(checked.ok).toBe(false);
     expect(checked.report).toContain(outside);
     expect(checked.report).toContain("only files in this thread's workspace");
+    expect(checked.report).toContain('"$BB_THREAD_STORAGE/"');
     expect(reads.some((read) => read.includes(outside))).toBe(false);
   });
 

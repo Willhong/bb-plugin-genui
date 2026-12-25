@@ -21,7 +21,8 @@ export type Expr =
   | { readonly type: "state"; readonly name: string; readonly pos: Pos }
   /** A named value or an arrow parameter. */
   | { readonly type: "ident"; readonly name: string; readonly pos: Pos }
-  | { readonly type: "list"; readonly items: readonly Expr[]; readonly pos: Pos }
+  /** `spread`: the items written `...item`, whose own items go in the list. */
+  | { readonly type: "list"; readonly items: readonly Expr[]; readonly spread?: ReadonlySet<Expr>; readonly pos: Pos }
   | {
       readonly type: "object";
       readonly entries: readonly { readonly key: string; readonly value: Expr; readonly pos: Pos }[];

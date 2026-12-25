@@ -311,14 +311,18 @@ class Parser {
         if (token.value === "[") {
           this.i++;
           const items: Expr[] = [];
+          const spread = new Set<Expr>();
           while (!this.eat("]")) {
-            items.push(this.expr());
+            const spreads = this.eat("...");
+            const item = this.expr();
+            items.push(item);
+            if (spreads) spread.add(item);
             if (!this.eat(",")) {
               this.close("]", token, "`,` or ");
               break;
             }
           }
-          return { type: "list", items, pos: token };
+          return { type: "list", items, ...(spread.size > 0 && { spread }), pos: token };
         }
         if (token.value === "{") return this.object(token);
         break;
