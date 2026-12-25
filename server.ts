@@ -16,7 +16,7 @@
 //   Commits first showed per reply block; and its project's environments
 //   (project/environments.ts) for Environments,
 // - declares the `animations` setting, which only the page reads.
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { cliCommand, defineCli, defineRpcContract, PluginCliError, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import {
@@ -98,6 +98,14 @@ const loadedImage = z.discriminatedUnion("ok", [
 ]);
 
 const filePath = z.string().min(1).max(1024);
+const sha256 = z.string().regex(/^[0-9a-f]{64}$/);
+
+/** `unchanged` in place of the picture when it is the one the page said it has. */
+const threadImage = z.union([
+  z.object({ ok: z.literal(true), dataUrl: z.string(), hash: sha256 }),
+  z.object({ ok: z.literal(true), unchanged: z.literal(true) }),
+  z.object({ ok: z.literal(false), error: z.string() }),
+]);
 
 // Project components: the thread is the one whose reply holds the UI;
 // `blockKey` (null in the gallery) keeps what Changes and Commits first showed.
@@ -119,8 +127,9 @@ export const rpcContract = defineRpcContract({
     output: loadedData,
   },
   load_image: {
-    input: z.object({ threadId: z.string().min(1), path: filePath }),
-    output: loadedImage,
+    // `known` is the hash of the copy the page has kept (ui/imageStore.ts).
+    input: z.object({ threadId: z.string().min(1), path: filePath, known: sha256.optional() }),
+    output: threadImage,
   },
   // A recording a Transcript plays (25 MB cap), as a data URL.
   load_audio: {
@@ -359,7 +368,12 @@ export default async function plugin(bb: BbPluginApi) {
       return { source: stored.source, language: stored.language };
     },
     load_data: ({ threadId, path, raw }) => loadThreadFile(bb, threadId, path, { raw }),
-    load_image: ({ threadId, path }) => loadThreadImage(bb, threadId, path),
+    async load_image({ threadId, path, known }) {
+      const image = await loadThreadImage(bb, threadId, path);
+      if (!image.ok) return image;
+      const hash = createHash("sha256").update(image.dataUrl).digest("hex");
+      return hash === known ? { ok: true as const, unchanged: true as const } : { ...image, hash };
+    },
     load_audio: ({ threadId, path }) => loadThreadAudio(bb, threadId, path),
     load_asset: ({ threadId, path }) => loadThreadAsset(bb, threadId, path),
     async render_markdown({ threadId, text }) {

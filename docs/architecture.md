@@ -301,7 +301,12 @@ The internals behind [the README](../README.md): how agents learn the language, 
    retype values or code. A loaded list may hold 20,000 items, so whole
    reports reach their component; a spec iterating one (`.map`, `.filter`)
    is still capped at 1,000. `Image(path)` loads png, jpg, gif, webp,
-   svg or avif files (5 MB cap) through the `load_image` RPC. Paths are
+   svg or avif files (5 MB cap) through the `load_image` RPC. The browser
+   keeps the pictures it got (`ui/imageStore.ts`, IndexedDB, up to 100 MB,
+   the least recently shown dropped first) with their hash, and a page
+   opened later sends that hash: the backend reads the file as always and
+   answers "unchanged" instead of sending the picture again. A saved
+   picture is never shown before that answer. Paths are
    workspace-relative, `$BB_THREAD_STORAGE/…`, or absolute. Components that
    show code at a location their data names (a stack frame, a finding, an
    uncovered line) read the file through `runtime.readText`. A Scene's

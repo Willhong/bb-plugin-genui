@@ -5,9 +5,10 @@
 // address-checked proxy (web/lookups.ts), so every surface shows them the
 // same way whatever its CSP, and the webLookups setting governs them.
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { useRpc } from "@get-bb/plugin-sdk/app";
+import { useRpc, type PluginRpcResult } from "@get-bb/plugin-sdk/app";
 import { collectLoads, dataKey, type DataRequest, type LoadedData, type Program } from "../core";
 import type { rpcContract } from "../server";
+import { dropPicture, savedHash, savedPicture, savePicture, touchPicture } from "./imageStore";
 import { persistedStore } from "./reservedHeight";
 import type { AssetBytes, ImageLoader, ImageSize, ImageUrl, TextFile } from "./runtime";
 
@@ -23,6 +24,38 @@ interface Loaders {
   asset(path: string): Promise<LoadedImage>;
 }
 
+/** An image of a thread as the browser keeps it across pages (imageStore.ts): what the file holds now, whichever block shows it. */
+const savedKey = (threadId: string, path: string) => `${threadId}|${path}`;
+
+/**
+ * Reads an image of a thread through `read` (the `load_image` RPC), telling
+ * it the hash of the copy an earlier page saved: the backend reads the file
+ * either way, and leaves the picture out when it is still that one.
+ */
+async function readThreadImage(
+  key: string,
+  read: (known: string | undefined) => Promise<PluginRpcResult<(typeof rpcContract)["load_image"]>>,
+): Promise<LoadedImage> {
+  const asked = savedHash(key);
+  const known = asked === null ? null : await asked;
+  // Read while the backend answers, so an unchanged picture shows as soon as it says so.
+  const saved = known === null ? null : savedPicture(key, known);
+  let loaded = await read(known ?? undefined);
+  if (loaded.ok && "unchanged" in loaded) {
+    const dataUrl = await saved;
+    if (dataUrl !== null) {
+      touchPicture(key);
+      return { ok: true, dataUrl };
+    }
+    // Dropped in the meantime, or unreadable: download it after all.
+    loaded = await read(undefined);
+    if (loaded.ok && "unchanged" in loaded) return { ok: false, error: "the image could not be read" };
+  }
+  if (loaded.ok) savePicture(key, loaded.hash, loaded.dataUrl);
+  else if (known !== null) dropPicture(key);
+  return loaded;
+}
+
 /** Stable per thread (or gallery), however the caller builds its scope object. */
 function useLoaders(scope: FileScope): Loaders {
   const rpc = useRpc<typeof rpcContract>();
@@ -31,7 +64,7 @@ function useLoaders(scope: FileScope): Loaders {
     const file: Loaders["image"] =
       threadId === null
         ? (path) => rpc.call("gallery_image", { path })
-        : (path) => rpc.call("load_image", { threadId, path });
+        : (path) => readThreadImage(savedKey(threadId, path), (known) => rpc.call("load_image", { threadId, path, known }));
     return {
       data:
         threadId === null
@@ -146,7 +179,8 @@ const imageSizes = persistedStore("bb.genui.image-sizes", 1000);
  */
 export function useImageLoader(scope: FileScope, block: string | null = null): ImageLoader {
   const loaders = useLoaders(scope);
-  const scopeKey = `${scope === "gallery" ? "gallery" : scope.threadId}|${block ?? ""}`;
+  const threadId = scope === "gallery" ? null : scope.threadId;
+  const scopeKey = `${threadId ?? "gallery"}|${block ?? ""}`;
   return useMemo(() => {
     const load = (src: string): Promise<ImageUrl> => {
       const key = `${scopeKey}|${src}`;
@@ -195,9 +229,10 @@ export function useImageLoader(scope: FileScope, block: string | null = null): I
         if (entry === undefined) return;
         IMAGES.delete(key);
         if (entry.read?.ok === true) imageChars -= entry.read.url.length;
+        if (threadId !== null) dropPicture(savedKey(threadId, src));
       },
     });
-  }, [loaders, scopeKey]);
+  }, [loaders, scopeKey, threadId]);
 }
 
 /**
