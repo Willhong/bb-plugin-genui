@@ -10,6 +10,7 @@
 import "./app.css";
 import { definePluginApp } from "@get-bb/plugin-sdk/app";
 import { lazy, Suspense, type ComponentProps } from "react";
+import { SavedImages } from "./ui/SavedImages";
 
 const FENCE_LANGUAGES = ["ui", "app"] as const;
 const LazySlotFence = lazy(() => import("./ui/SlotFence").then(({ SlotFence }) => ({ default: SlotFence })));
@@ -42,6 +43,10 @@ export default definePluginApp((app) => {
       title: "Generative UI",
       component: FenceOverlay,
     });
+  }
+  // Without this slot no pictures are kept (ui/imageStore.ts).
+  if (typeof app.slots.experimental_appOverlay === "function") {
+    app.slots.experimental_appOverlay({ id: "saved-images", component: SavedImages });
   }
   app.slots.messageDirective({ id: "ui", component: UiDirective });
   app.slots.navPanel({ id: "gallery", title: "Gen-UI Gallery", icon: "GridView", path: "gallery", component: GalleryPanel });

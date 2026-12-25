@@ -34,6 +34,7 @@ import {
   sketchFontDataUrl,
 } from "./data-source";
 import { createPluginDbOpener } from "./db";
+import { deletedThreads } from "./deleted-threads";
 import { checkApp, MAX_APP_CHARS } from "./core/appLint";
 import { checkSpec, renderReplyMarkdown } from "./fallback";
 import type { Value } from "./core/types";
@@ -130,6 +131,11 @@ export const rpcContract = defineRpcContract({
     // `known` is the hash of the copy the page has kept (ui/imageStore.ts).
     input: z.object({ threadId: z.string().min(1), path: filePath, known: sha256.optional() }),
     output: threadImage,
+  },
+  // Which of the threads a page keeps pictures of are deleted (ui/SavedImages.tsx).
+  deleted_threads: {
+    input: z.object({ threadIds: z.array(z.string().min(1).max(64)).max(200) }),
+    output: z.object({ deleted: z.array(z.string()) }),
   },
   // A recording a Transcript plays (25 MB cap), as a data URL.
   load_audio: {
@@ -361,6 +367,8 @@ export default async function plugin(bb: BbPluginApi) {
     return { tools: ["render_ui", "ui_examples"], skills: [], instructions };
   });
 
+  bb.events.on("thread.deleted", ({ thread }) => bb.realtime.publish("thread-deleted", { threadId: thread.id }));
+
   bb.rpc.register(rpcContract, {
     async get_ui({ id }) {
       const stored = await resolveStoredUi(id);
@@ -374,6 +382,7 @@ export default async function plugin(bb: BbPluginApi) {
       const hash = createHash("sha256").update(image.dataUrl).digest("hex");
       return hash === known ? { ok: true as const, unchanged: true as const } : { ...image, hash };
     },
+    deleted_threads: async ({ threadIds }) => ({ deleted: await deletedThreads(bb, threadIds) }),
     load_audio: ({ threadId, path }) => loadThreadAudio(bb, threadId, path),
     load_asset: ({ threadId, path }) => loadThreadAsset(bb, threadId, path),
     async render_markdown({ threadId, text }) {

@@ -25,6 +25,7 @@
     "server.ts",
     "db.ts",
     "data-source.ts",
+    "deleted-threads.ts",
     "fallback.ts",
     "app.tsx",
     "instructions.ts",

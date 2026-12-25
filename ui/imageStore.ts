@@ -5,17 +5,25 @@
 // before the backend, which checks the thread and the path as for any read,
 // has said so. Without IndexedDB (private windows, a full disk, a database
 // that doesn't answer) pictures are downloaded each time.
+//
+// A deleted thread's pictures go with it: ui/SavedImages.tsx, mounted while
+// the app is open, hears of deletions and asks about the threads kept here
+// whenever the app connects. Nothing is saved while it isn't mounted.
 
 const DATABASE = "bb.genui.images";
-/** `{ hash, chars, used }` by image key, apart from the pictures so they can be listed without reading them. */
+/** `{ hash, chars, used }` by image key (`<thread id>|<path>`), apart from the pictures so they can be listed without reading them. */
 const ENTRIES = "entries";
 /** `{ hash, dataUrl }` by image key. */
 const PICTURES = "pictures";
 
-/** The data URL characters kept (a byte each on disk); the least recently shown go first. */
-export const MAX_SAVED_CHARS = 100 * 1024 * 1024;
-/** Pictures not shown for this long go too: their thread is likely done or deleted. */
-export const MAX_UNUSED_MS = 30 * 24 * 60 * 60 * 1000;
+/**
+ * The data URL characters kept (a byte each on disk); the least recently shown
+ * go first. In three weeks of recorded app starts every picture opened again
+ * was within 7 hours, and more room than this kept only 2 more of 22.
+ */
+export const MAX_SAVED_CHARS = 10 * 1024 * 1024;
+/** Pictures not shown for this long go too. */
+export const MAX_UNUSED_MS = 24 * 60 * 60 * 1000;
 /** How stale a picture's `used` may get before showing it again writes a new one. */
 const TOUCH_MS = 60 * 60 * 1000;
 /** A database that hasn't answered by then is left aside until it does. */
@@ -37,6 +45,16 @@ let opened: Promise<IDBDatabase> | null = null;
 let stalled = false;
 /** The browser refused a write for lack of space: nothing more is saved in this page. */
 let full = false;
+/** Something is there to drop the pictures of deleted threads (`keepPictures`). */
+let kept = false;
+/** Threads whose pictures this page read, saved or still arriving. */
+const shown = new Set<string>();
+/** Threads known to be deleted: a picture of theirs still arriving isn't saved. */
+const deleted = new Set<string>();
+
+const threadOf = (key: string) => key.slice(0, key.indexOf("|"));
+/** Every key of a thread: ids hold no "|". */
+const keysOf = (threadId: string) => IDBKeyRange.bound(`${threadId}|`, `${threadId}|\uffff`);
 
 function open(): Promise<IDBDatabase> {
   if (opened !== null) return opened;
@@ -120,7 +138,8 @@ function available(): boolean {
 
 /** The hash of the picture saved as `key`, null when there is none; null at once, not a promise, without a usable database. */
 export function savedHash(key: string): Promise<string | null> | null {
-  if (!available()) return null;
+  if (!kept || !available()) return null;
+  shown.add(threadOf(key));
   return answer<string | null>(null, () =>
     transact<string | null>("readonly", [ENTRIES], null, (transaction, give) => {
       const request: IDBRequest<Entry | undefined> = transaction.objectStore(ENTRIES).get(key);
@@ -153,7 +172,7 @@ export function touchPicture(key: string): void {
 
 /** Saves a picture as `key`, dropping the least recently shown ones over the limit. */
 export function savePicture(key: string, hash: string, dataUrl: string): void {
-  if (full || dataUrl.length > MAX_SAVED_CHARS) return;
+  if (!kept || full || dataUrl.length > MAX_SAVED_CHARS || deleted.has(threadOf(key))) return;
   void transact<void>("readwrite", [ENTRIES, PICTURES], undefined, (transaction) => {
     const entries = transaction.objectStore(ENTRIES);
     const pictures = transaction.objectStore(PICTURES);
@@ -192,4 +211,50 @@ export function dropPicture(key: string): void {
     transaction.objectStore(ENTRIES).delete(key);
     transaction.objectStore(PICTURES).delete(key);
   }).catch(() => {});
+}
+
+/** Saves pictures from now on, until the returned release: whoever calls it drops those of deleted threads. */
+export function keepPictures(): () => void {
+  kept = true;
+  return () => {
+    kept = false;
+  };
+}
+
+/** The threads with a saved picture or one that may be saved yet; drops the pictures not shown for too long. */
+export async function savedThreads(): Promise<string[]> {
+  if (!available()) return [];
+  const saved = await transact<string[]>("readwrite", [ENTRIES, PICTURES], [], (transaction, give) => {
+    const entries = transaction.objectStore(ENTRIES);
+    const keys = entries.getAllKeys();
+    const values: IDBRequest<Entry[]> = entries.getAll();
+    values.onsuccess = () => {
+      const now = Date.now();
+      const current: string[] = [];
+      for (const [index, entry] of values.result.entries()) {
+        const key = keys.result[index]!;
+        if (now - entry.used > MAX_UNUSED_MS) {
+          entries.delete(key);
+          transaction.objectStore(PICTURES).delete(key);
+        } else current.push(threadOf(String(key)));
+      }
+      give(current);
+    };
+  }).catch(() => []);
+  return [...new Set([...saved, ...shown])];
+}
+
+/** Drops every picture of a deleted thread, and doesn't save the ones still arriving. */
+export async function dropThread(threadId: string): Promise<void> {
+  deleted.add(threadId);
+  shown.delete(threadId);
+  try {
+    if (typeof indexedDB === "undefined") return;
+    await transact<void>("readwrite", [ENTRIES, PICTURES], undefined, (transaction) => {
+      transaction.objectStore(ENTRIES).delete(keysOf(threadId));
+      transaction.objectStore(PICTURES).delete(keysOf(threadId));
+    });
+  } catch {
+    // Still listed, so dropped, the next time the app connects.
+  }
 }
