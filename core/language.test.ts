@@ -111,6 +111,9 @@ Stack([
     expect(children(roots[0]).map((t) => t.props.text)).toEqual(["b,c,a", "2,10,9", "1,9,10 a,b 3,2,1", "a$&+b-c a/b/c", "13.5 none 3"]);
     expect(errors("Text([1].sort(x => x).join())")[0]).toContain("takes a function of two items");
     expect(errors("Text([1].sort(1).join())")[0]).toContain("takes a function of two items");
+    expect(children(render(`rows = [3, 1]
+Stack([[...rows, 2].sort().join(), [0, ...rows].join(), rows.join()])`).roots[0]).map((t) => t.props.text)).toEqual(["1,2,3", "0,3,1", "3,1"]);
+    expect(render(`Text([..."ab"].join())`).messages[0]).toContain("`...` needs a list");
     expect(errors("Text(length([1]))")[0]).toContain("`list.length`");
     expect(errors("Text(sort([1]).join())")[0]).toContain("`value.sort(…)`");
   });

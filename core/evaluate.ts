@@ -298,7 +298,12 @@ class Interpreter {
         return this.named(expr.name, expr.pos);
       case "list":
         return checkLength(
-          expr.items.map((item) => this.value(item, scope)),
+          expr.items.flatMap((item) => {
+            const value = this.value(item, scope);
+            if (!expr.spread?.has(item)) return [value];
+            if (!isList(value)) throw new RuntimeError(item.pos, `\`...\` needs a list, got ${describe(value)}`);
+            return value;
+          }),
           expr.pos,
         );
       case "object": {

@@ -7,7 +7,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ## [Unreleased]
 
 ### Added
-- **More of the JS agents write:** `.sort()`, `.toSorted()` and `.reverse()` on lists (a copy; the source list stays as it was), `.replace()` and `.replaceAll()` on text, `Number(x)` and `String(x)`.
+- **More of the JS agents write:** `.sort()`, `.toSorted()` and `.reverse()` on lists (a copy; the source list stays as it was), `[...rows, extra]`, `.replace()` and `.replaceAll()` on text, `Number(x)` and `String(x)`.
 - **`Load` and `Snippet` paths joined from constant strings:** `dir = "$BB_THREAD_STORAGE/run-1"`, then `Load(dir + "/rows.csv")` or `` Load(`${dir}/rows.csv`) ``. A path that depends on `$state`, a function's parameter or loaded data is still refused, since files are read before the UI runs.
 - **`Compare(a, b)`** beside `Compare([a, b])`, and `Image(src, "Label")` as an item. A list of `Image(...)` used to pass the check and then show nothing.
 
