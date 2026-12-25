@@ -24,7 +24,7 @@ export interface FileRoots {
 const TEMP_ROOTS = ["/tmp", "/private/tmp"];
 
 /** A drive path (`C:\…`, `C:/…`) or a UNC path (`\\server\share\…`). */
-const WINDOWS_ABSOLUTE = /^(?:[A-Za-z]:[\\/]|\\\\[^\\/]+[\\/][^\\/]+)/;
+export const WINDOWS_ABSOLUTE = /^(?:[A-Za-z]:[\\/]|\\\\[^\\/]+[\\/][^\\/]+)/;
 
 /** Whether `path` is absolute on some host: a POSIX path or a Windows drive or UNC path. */
 export function isAbsolutePath(path: string): boolean {

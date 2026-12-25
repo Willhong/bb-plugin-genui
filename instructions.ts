@@ -13,8 +13,7 @@
 // Everything else is pulled on demand from ui_examples: a named component's
 // signature, notes, save command and gallery examples; ["all"] returns
 // FULL_REFERENCE (every signature, the icon names); ["app"] the ```app
-// contract. Until 0.3.2 all of it rode on every session, in four sections
-// (16,060 characters with BB's headers); the two now take under 8,000.
+// contract.
 // BB refuses a tool whose instructions pass 4096 characters and truncates the
 // configure section there; instructions.test.ts holds both.
 import { ACTIONS, callSignature, COMPONENTS, componentSignature, type ComponentGroup, type ComponentName, type ComponentSpec } from "./core/catalog";
@@ -122,11 +121,9 @@ const MAP_LINE = "- places or a route → Map; what no file shows → ImageSearc
  *   which says replies are shown as markdown in a terminal.
  * - The shape list names a component for every kind of content; components
  *   named or shown here are the ones agents reach for.
- * The code-work lines were their own section until 0.3.2, with a save
- * command per kind of output; the commands now come with each component's
- * ui_examples answer. They say the reply after a task is prose about what was
- * done, not "the worse answer": with that line, replies shrank to one
- * sentence plus UI.
+ * - The code-work lines say the reply after a task is prose about what was
+ *   done, not "the worse answer": with that line, replies shrank to one
+ *   sentence plus UI.
  * Since 0.4.0 the opening sends blocks through render_ui, which checks and
  * stores a spec, and the reply carries only its ::ui line. ```ui and ```app
  * fences in a reply still render; sessions are just not told to write them.

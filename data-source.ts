@@ -9,7 +9,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { parseDataFile, type LoadedData } from "./core";
-import { THREAD_STORAGE_PREFIX } from "./core/file-target";
+import { isAbsolutePath, THREAD_STORAGE_PREFIX, WINDOWS_ABSOLUTE } from "./core/file-target";
 
 export const MAX_DATA_BYTES = 2 * 1024 * 1024;
 export const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
@@ -94,9 +94,6 @@ function contains(root: string, target: string, paths: path.PlatformPath = path)
   return relative !== ".." && !relative.startsWith(`..${paths.sep}`) && !paths.isAbsolute(relative);
 }
 
-/** A fully qualified Windows path: `C:\…`, `C:/…` or a `\\server\share\…` UNC path. */
-const WINDOWS_ABSOLUTE = /^(?:[A-Za-z]:[\\/]|\\\\[^\\]+\\[^\\]+)/;
-
 /**
  * The path rules of the host a path lives on. The server reads files on other
  * hosts, so its own `node:path` is the wrong one for them: a macOS server would
@@ -106,11 +103,6 @@ const WINDOWS_ABSOLUTE = /^(?:[A-Za-z]:[\\/]|\\\\[^\\]+\\[^\\]+)/;
  */
 function hostPaths(hostPath: string): path.PlatformPath {
   return WINDOWS_ABSOLUTE.test(hostPath) ? path.win32 : path.posix;
-}
-
-/** Whether `requested` is an absolute path on some host (POSIX or Windows). */
-function isHostAbsolute(requested: string): boolean {
-  return requested.startsWith("/") || WINDOWS_ABSOLUTE.test(requested);
 }
 
 const THREAD_ROOTS_TTL_MS = 30_000;
@@ -172,7 +164,7 @@ async function readThreadFile(bb: BbPluginApi, threadId: string, requested: stri
   let attempts: Attempt[];
   if (requested.startsWith(THREAD_STORAGE_PREFIX)) {
     attempts = under(roots.storage, requested.slice(THREAD_STORAGE_PREFIX.length));
-  } else if (isHostAbsolute(requested)) {
+  } else if (isAbsolutePath(requested)) {
     const target = hostPaths(requested).resolve(requested);
     const host = roots.workspace ?? roots.storage;
     attempts = [...inside(roots.storage, target), ...inside(roots.workspace, target)].slice(0, 1);
